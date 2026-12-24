@@ -1,0 +1,6 @@
+.build/
+.DS_Store
+.opencode/review/
+.opencode/baseline/
+*.xcuserstate
+backups/
