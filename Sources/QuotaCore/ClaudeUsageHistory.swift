@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 // MARK: - Claude usage history (normalized, append-only)
@@ -15,10 +16,17 @@ import Foundation
 ///
 /// Rules: only `ok` + live snapshots with at least one measured window; an
 /// observation time not newer than the last written one is skipped (cached
-/// readings are never re-recorded); identical values are written at most
-/// once per hour as a heartbeat. The file rotates to `.1.jsonl` at 4 MB.
+/// readings are never re-recorded, also not those that another process, such
+/// as `--probe`, has written); identical values are written at most once per
+/// hour as a heartbeat. The file rotates to `.1.jsonl` at 4 MB.
+///
+/// Since 2.0 the same recorder keeps `trends/<provider>.jsonl` for the other
+/// subscriptions, with another file prefix.
 public final class ClaudeUsageHistory: @unchecked Sendable {
     public let directory: URL
+    private let filePrefix: String
+    private let provenances: Set<DataProvenance>
+    private let skipsUnstarted: Bool
     public static let rotateBytes = 4 * 1024 * 1024
     public static let heartbeat: TimeInterval = 3600
 
@@ -26,12 +34,20 @@ public final class ClaudeUsageHistory: @unchecked Sendable {
     private var last: [String: Last] = [:]
     private let lock = NSLock()
 
-    public init(directory: URL) {
+    public init(
+        directory: URL,
+        filePrefix: String = "claude-",
+        provenances: Set<DataProvenance> = [.live],
+        skipsUnstarted: Bool = false
+    ) {
+        self.skipsUnstarted = skipsUnstarted
         self.directory = directory
+        self.filePrefix = filePrefix
+        self.provenances = provenances
     }
 
     public func fileURL(profileKey: String) -> URL {
-        directory.appendingPathComponent("claude-\(profileKey).jsonl", isDirectory: false)
+        directory.appendingPathComponent("\(filePrefix)\(profileKey).jsonl", isDirectory: false)
     }
 
     /// Returns true when a line was written.
@@ -42,10 +58,11 @@ public final class ClaudeUsageHistory: @unchecked Sendable {
         metadata: ClaudeAccountMetadata?,
         now: Date
     ) -> Bool {
-        guard snapshot.health == .ok, snapshot.provenance == .live,
+        guard snapshot.health == .ok, provenances.contains(snapshot.provenance),
               let observedAt = snapshot.observedAt else { return false }
         let windows = snapshot.windows.compactMap { window -> [String: Any]? in
-            guard window.availability == .measured, let remaining = window.remainingFraction else { return nil }
+            guard window.availability == .measured, !(skipsUnstarted && UsagePace.isUnstarted(window)),
+                  let remaining = window.remainingFraction else { return nil }
             var row: [String: Any] = [
                 "id": window.id,
                 "used_pct": (max(0, min(1, 1 - remaining)) * 1000).rounded() / 10,
@@ -60,8 +77,11 @@ public final class ClaudeUsageHistory: @unchecked Sendable {
 
         lock.lock()
         defer { lock.unlock() }
-        if last[profileKey] == nil, let restored = restoreLast(profileKey: profileKey) {
-            last[profileKey] = restored
+        guard let folder = lockFolder() else { return false }
+        defer { close(folder) }
+        if let written = restoreLast(profileKey: profileKey),
+           written.observedAt > (last[profileKey]?.observedAt ?? .distantPast) {
+            last[profileKey] = written
         }
         if let previous = last[profileKey] {
             if observedAt <= previous.observedAt { return false }
@@ -93,6 +113,19 @@ public final class ClaudeUsageHistory: @unchecked Sendable {
         return true
     }
 
+    /// The app and `--probe` may record at the same moment. The lock covers the
+    /// comparison with the last line, the rotation and the writing. It is held
+    /// on the folder itself, so no further file appears there.
+    private func lockFolder() -> Int32? {
+        try? FileManager.default.createDirectory(
+            at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
+        )
+        let descriptor = open(directory.path, O_RDONLY | O_CLOEXEC)
+        guard descriptor >= 0 else { return nil }
+        guard flock(descriptor, LOCK_EX) == 0 else { close(descriptor); return nil }
+        return descriptor
+    }
+
     private func append(_ line: [String: Any], profileKey: String) -> Bool {
         guard let data = try? JSONSerialization.data(withJSONObject: line, options: [.sortedKeys]) else {
             return false
@@ -105,7 +138,7 @@ public final class ClaudeUsageHistory: @unchecked Sendable {
             if let attributes = try? fm.attributesOfItem(atPath: url.path) {
                 guard (attributes[.type] as? FileAttributeType) == .typeRegular else { return false }
                 if let size = attributes[.size] as? NSNumber, size.intValue >= Self.rotateBytes {
-                    let rotated = directory.appendingPathComponent("claude-\(profileKey).1.jsonl")
+                    let rotated = directory.appendingPathComponent("\(filePrefix)\(profileKey).1.jsonl")
                     try? fm.removeItem(at: rotated)
                     try fm.moveItem(at: url, to: rotated)
                 }

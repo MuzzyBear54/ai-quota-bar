@@ -22,8 +22,6 @@ enum PreviewRenderer {
         case failedToCreateBitmap
         case failedToRender
         case failedToEncodePNG
-        case missingAntigravityPools
-        case accountRowsNotDeduped(String)
     }
 
     @MainActor
@@ -39,58 +37,56 @@ enum PreviewRenderer {
         appKitReady = true
     }
 
+    /// The panel at its natural height, for `--render-preview`.
     @MainActor
     static func render(
         snapshots: [ProviderSnapshot],
+        trends: [ProviderID: UsageTrends.Windows],
         now: Date,
         appearance: PreviewAppearance,
-        preferences: AppPreferences? = nil,
-        width: CGFloat = 392,
-        scale: CGFloat = 2
+        preferences: AppPreferences,
+        expanded: ProviderID? = nil,
+        showsAllDetails: Bool = false,
+        maximumHeight: CGFloat = 2000
     ) throws -> Data {
         ensureAppKitReady()
-
         let viewModel = QuotaViewModel.preview(
-            snapshots: snapshots,
-            now: now,
-            preferences: preferences
+            snapshots: snapshots, now: now, preferences: preferences, trends: trends
         )
-
-        // Compose header + body + footer without a ScrollView so the ideal
-        // height can be measured (a ScrollView's fitting size collapses).
-        let content = VStack(spacing: 0) {
-            PopoverHeader(viewModel: viewModel)
-            Divider()
-            PopoverBody(viewModel: viewModel)
-            Divider()
-            PopoverFooter(viewModel: viewModel, settings: viewModel.settings)
-        }
-        .frame(width: width)
-
-        return try renderView(content, appearance: appearance, width: width, scale: scale)
+        viewModel.expanded = expanded
+        viewModel.showsAllDetails = showsAllDetails
+        return try renderView(
+            PanelView(viewModel: viewModel, maximumHeight: maximumHeight),
+            appearance: appearance, width: DS.width
+        )
     }
 
-
-    /// Render the Settings window for visual review. Preview-only; no
-    /// preferences are persisted because the preview Settings instance is
-    /// created with `persist: false`.
+    /// One pane of the Settings window. Nothing is stored: the preview's
+    /// `Settings` is created with `persist: false`.
     @MainActor
     static func renderSettings(
         viewModel: QuotaViewModel,
-        appearance: PreviewAppearance,
-        width: CGFloat = 680,
-        height: CGFloat = 700,
-        scale: CGFloat = 1
+        pane: SettingsPane,
+        appearance: PreviewAppearance
     ) throws -> Data {
         ensureAppKitReady()
-        let content = SettingsView(viewModel: viewModel)
         return try renderView(
-            content,
-            appearance: appearance,
-            width: width,
-            height: height,
-            scale: scale
+            SettingsPaneView(pane: pane, viewModel: viewModel),
+            appearance: appearance, width: SettingsPane.width, height: pane.height
         )
+    }
+
+    /// The menu-bar meter, enlarged, on a light or a dark menu bar.
+    @MainActor
+    static func renderMeter(_ rows: [[MeterLevel]], appearance: PreviewAppearance) throws -> Data {
+        ensureAppKitReady()
+        let content = HStack(spacing: 14) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, levels in
+                Image(nsImage: MenuBarIcon.meter(levels))
+            }
+        }
+        .padding(8)
+        return try renderView(content, appearance: appearance, width: 190, height: 30, scale: 6)
     }
 
     /// Render the on-demand usage summary to a PNG at 2x. Fixed 360×240.
@@ -103,124 +99,6 @@ enum PreviewRenderer {
 
         let content = UsageSummaryView.preview(status: status)
         return try renderView(content, appearance: appearance, width: 360, height: 240, scale: 2)
-    }
-
-    /// Render the expanded Google AI Pro details panel — the same
-    /// `CombinedPoolDetails` view the popover shows when the card is expanded —
-    /// so the deduplicated account rows can be reviewed visually.
-    ///
-    /// Preview-only. The `.stale` fixture carries the same v1.2 account rows
-    /// the provider emits, on both pools, and this method verifies that they
-    /// deduplicate before rendering. Nothing in the running app uses this.
-    @MainActor
-    static func renderGoogleAIDetails(
-        appearance: PreviewAppearance,
-        width: CGFloat = 392,
-        height: CGFloat = 420
-    ) throws -> Data {
-        ensureAppKitReady()
-
-        let now = Date()
-        let fixtures = PreviewFixture.snapshots(variant: .stale, now: now)
-        guard let gemini = fixtures.first(where: { $0.id == .antigravityGemini }),
-              let claude = fixtures.first(where: { $0.id == .antigravityClaude }) else {
-            throw RenderError.missingAntigravityPools
-        }
-
-        try verifyAntigravityRows(gemini: gemini, claude: claude, now: now)
-
-        let content = VStack(alignment: .leading, spacing: 0) {
-            CombinedPoolDetails(gemini: gemini, claude: claude, now: now)
-        }
-        // Match the popover content width: 392 body − 12×2 body padding −
-        // 10×2 card padding = 348 pt.
-        .padding(.horizontal, 22)
-        .padding(.vertical, 10)
-        .frame(width: width, alignment: .leading)
-
-        // Start from the requested height but never clip the natural content.
-        let probe = NSHostingView(
-            rootView: content.environment(\.colorScheme, appearance.colorScheme)
-        )
-        probe.layoutSubtreeIfNeeded()
-        let resolvedHeight = max(height, probe.fittingSize.height)
-
-        return try renderView(
-            content,
-            appearance: appearance,
-            width: width,
-            height: resolvedHeight,
-            scale: 2
-        )
-    }
-
-    /// Preview-time guard: both fixture pools must expose the same
-    /// account-level ids, and neither per-pool section may repeat one. This is
-    /// what makes the deduplicated panel acceptance check meaningful.
-    private static func verifyAntigravityRows(
-        gemini: ProviderSnapshot,
-        claude: ProviderSnapshot,
-        now: Date
-    ) throws {
-        let geminiAccount = accountDetailRows(snapshot: gemini, now: now)
-        let claudeAccount = accountDetailRows(snapshot: claude, now: now)
-        let accountIDs = geminiAccount.map(\.id)
-
-        guard Set(accountIDs).count == accountIDs.count else {
-            throw RenderError.accountRowsNotDeduped(
-                "duplicate account id in the Gemini fixture snapshot"
-            )
-        }
-        guard Set(accountIDs) == Set(claudeAccount.map(\.id)) else {
-            throw RenderError.accountRowsNotDeduped(
-                "fixture pools expose different account-level ids"
-            )
-        }
-        let required: Set<String> = [
-            "antigravity.credits.purchased",
-            "antigravity.credits.caption",
-            "antigravity.included-allowance",
-            "antigravity.consumer-gemini",
-            "antigravity.last-poll",
-        ]
-        guard Set(accountIDs).isSuperset(of: required) else {
-            throw RenderError.accountRowsNotDeduped(
-                "fixture is missing the v1.2 Antigravity account rows"
-            )
-        }
-
-        // Stable first-seen merge, exactly like `CombinedPoolDetails`.
-        var merged: [String] = []
-        var seen = Set<String>()
-        for row in geminiAccount + claudeAccount where seen.insert(row.id).inserted {
-            merged.append(row.id)
-        }
-        guard merged == accountIDs else {
-            throw RenderError.accountRowsNotDeduped(
-                "merged account rows are not one-per-id in stable order"
-            )
-        }
-
-        let accountDiagnostic = gemini.diagnostic ?? claude.diagnostic
-        for snapshot in [gemini, claude] {
-            let poolIDs = Set(
-                poolDetailRows(
-                    snapshot: snapshot,
-                    now: now,
-                    accountDiagnostic: accountDiagnostic
-                ).map(\.id)
-            )
-            guard poolIDs.isDisjoint(with: Set(accountIDs)) else {
-                throw RenderError.accountRowsNotDeduped(
-                    "pool \(snapshot.id.rawValue) repeats an account row"
-                )
-            }
-        }
-
-        print(
-            "verified account rows: \(Set(accountIDs).count) unique ids, "
-                + "pool sections repeat none"
-        )
     }
 
     /// Offscreen `NSWindow` + `NSHostingView` + `cacheDisplay` render, shared by

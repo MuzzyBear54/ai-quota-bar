@@ -33,8 +33,8 @@ The core is a library so it can be tested without the UI and reused (e.g. by a
 ### Runtime shape
 
 - `@main` AppKit app with activation policy `.accessory` (no Dock icon).
-- An `NSStatusItem` with a template SF Symbol and an `NSPopover` (behavior
-  `.transient`).
+- An `NSStatusItem` with a drawn meter and an `NSPopover` (behavior `.transient`; it can
+  be pinned or dragged off).
 - A `@MainActor` view model (`QuotaViewModel`) exposing `snapshots`,
   `lastRefresh`, `isRefreshing`, `refresh()`, and settings bindings.
 - Providers run **concurrently** via `withTaskGroup`; total refresh time ≈ the
@@ -43,9 +43,16 @@ The core is a library so it can be tested without the UI and reused (e.g. by a
 ### Refresh cadence
 
 - **Claude probe.** Default cadence is 900 s (15 min; probes ride the 5-minute refresh tick, so the effective interval is at least 895 s, typically 15–20 min); user-selectable 5/10/15/30
-  min in the gear menu → "Claude probe". Manual header "Refresh" forces one probe;
+  min in Settings → General. Manual "Refresh" forces one probe;
   a window reset rollover forces one; a failed attempt retries after 120 s. The
-  timer, wake, and popover-open never force a probe.
+  timer and wake never force a probe. Opening the panel asks for readings at most
+  three minutes old (`requestProbe(ifOlderThan:)`, v2.0), so frequent opening
+  launches at most one probe per profile in three minutes.
+- **Refresh at the reset (v2.0).** One timer fires ten seconds after the next window
+  boundary (`ResetSummary.nextBoundary`) instead of waiting for the regular tick.
+- **Shared readings (v2.0).** The app takes over a newer validated reading from its
+  cache file (`ClaudeLiveProbeGate.adopt`), so a restart, or a `--probe` run by Baton,
+  does not cause a second read. `--probe` itself always reads.
 - **Antigravity manual-force.** Manual Refresh forces a single shared, forced
   re-read of `~/.local/share/opencode/antigravity/state.json` plus the read-only
   tail of the plugin's `events.jsonl`. The read is cache-bypassing (it does not
@@ -106,7 +113,8 @@ claude -p "/usage" --output-format json --no-session-persistence --strict-mcp-co
   never silently accepts a model response as quota.
 - **Single-flight + cadence.** Never two concurrent `claude` probes. Probes run at
   most every 900 s (default) unless forced by a manual refresh or a reset rollover;
-  a failed attempt retries after 120 s. Timer/wake/popover-open never force a probe.
+  a failed attempt retries after 120 s. Timer and wake never force a probe; opening the
+  panel does for readings older than three minutes.
 - **Fixed workspace.** Probes run in
   `~/Library/Application Support/AIQuotaBar/claude-probe` (created 0700, rejects
   symlinks). One-shot startup cleanup removes only exact app-created legacy dirs
@@ -209,34 +217,33 @@ passed · awaiting fresh usage" instead of a stale percentage.
 ### Inactive Claude
 
 A window the provider reports as fully available but not started becomes `.inactive`
-(`remainingFraction = 1.0`, `resetsAt = nil`); the UI shows an idle muted tile with
-"Starts with first message" and **no** reset countdown.
+(`remainingFraction = 1.0`, `resetsAt = nil`); the UI shows "Ready" and **no** reset
+countdown. OpenAI and Antigravity report the same state as 100 % with a reset one full
+window after the reading; `UsagePace.isUnstarted` recognises both, for display only.
 
 ---
 
-## Grouped UI
+## The panel (v2.0)
 
-The popover is a fixed-width (~392 pt) group layout, not a scrolling card grid:
-
-- **Group order:** OpenAI, Claude, Google AI Pro (Antigravity Gemini + Claude/GPT),
-  Gemini API, DeepSeek.
-- Each quota resource: 5-hour tile first, weekly second, equal widths, identical
-  baseline. Each tile shows the big remaining %, a thin accent capsule, a
-  reset/countdown or idle line, and a per-window marker.
-- **Details disclosure** per group (single-open accordion, collapsed by default):
-  source line, observation time, reset credits, pool rows, reservations, controller
-  notes, diagnostics. No source disclaimers are repeated in the main view.
-- **Antigravity account-level dedupe.** Source, observed, purchased credits,
-  included allowance, consumer app allowance, and last provider poll are shown
-  **once** at the Google AI Pro group level, never repeated under both pool
-  sections. Purchased credits are a separate balance from the included subscription
-  allowance shown in the per-pool percentage windows.
-- The Claude group header shows a compact non-quota `controllerBadge` when OpenCode
-  has paused Claude; the full controller text lives in details.
-- Unsupported services (consumer Gemini app, Google Cloud credits) collapse into one
-  compact note/detail — never placeholder rows and never numbers.
-- All five groups fit without scrolling on a 13" MacBook Air (measured collapsed
-  height **583 pt**; hard cap 680 pt).
+- **A table, not cards.** Every account has the same two windows, so the panel is a table
+  with the columns "5 hours" and "Week", named once. Five accounts with seven rows take
+  about 420 pt; the cards of v1.5 took 725 pt.
+- **`PanelModel`** (QuotaCore) turns snapshots, preferences, recorded readings and the clock
+  into `PanelAccount`, `PanelLane` and `PanelNotice`. It is pure and tested; the views only
+  draw it.
+- **Colour means attention.** Bars are neutral ink. Amber and red follow the thresholds, and
+  always come with the number or a line of text.
+- **Even-use mark.** `UsagePace.evenRemaining` is the share of the window's time that is left.
+- **Pace.** `UsagePace.pace` takes the rate over the last 75 minutes (5-hour window) or 30
+  hours (week), the same as Baton, only within the current run of the window: readings of
+  another window or from before a refill never count. Under nine minutes or two hours there is
+  no projection. An end within the last 3 % before the reset is not reported.
+- **Notices** appear only when there is something to know. The kinds are in `PanelNotice.Kind`.
+- **One account open at a time**; the popover follows the height of its content
+  (`NSHostingController.sizingOptions`) and scrolls only beyond the screen.
+- **Menu-bar meter.** One bar per visible account, filled to its tightest window without
+  model-specific limits. A template image unless something runs low.
+- Unsupported services are never placeholder rows and never numbers.
 
 ---
 
@@ -261,8 +268,8 @@ The popover is a fixed-width (~392 pt) group layout, not a scrolling card grid:
 - Every percentage is visible text (remaining primary; the primary figure is always
   labelled).
 - Bars have accessible labels and values.
-- Status uses a symbol plus a word, never colour alone.
-- Per-window markers always include a word.
+- Status is a line of text with a symbol, never colour alone.
+- VoiceOver reads an account as one sentence; charts have a spoken summary.
 
 ---
 

@@ -4,6 +4,10 @@ This document is the write contract for the implementation wave. Types in
 `Sources/QuotaCore/Models.swift` are **frozen**; change them only on purpose.
 One writer per path set.
 
+> Historical: this contract ordered the first implementation wave. Where it differs from
+> [DESIGN.md](DESIGN.md) (interface, refresh rules, previews), DESIGN.md counts. The parts
+> on read-only access and process handling still hold.
+
 ## Targets
 
 | Target | Path | Owner stream |

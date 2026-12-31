@@ -46,11 +46,16 @@ telemetry.
   summary, window id/used %/reset, optional precise %) to `~/Library/Application Support/AIQuotaBar/
   history/claude-<profile>.jsonl` (0600, rotated at 4 MB) for the capacity comparison
   (read by a separate script). Nothing else is ever written there.
+  Since v2.0 the same fields for OpenAI and Antigravity go to `trends/<provider>.jsonl` (same rules),
+  and the panel reads both folders for its charts and projections.
+- **Files other programs read.** [Baton](https://github.com/MuzzyBear54/baton) and scripts read
+  `claude-usage*.json`, `openai-rate-limits.json`, `statusline/`, `history/` and the output of `--probe`. These formats may
+  gain fields but never lose or rename any.
 - **No network backend.** Only the two provider-owned local CLI usage reads (Codex app-server,
   Claude Code `/usage`) may reach their provider. No external backend; no telemetry upload; no other
   network access.
 - **Loopback Observatory exception.** The local OpenCode Observatory at `127.0.0.1:8000` may be
-  contacted **only on demand** from the gear menu ("Usage summary…"), loopback-only, with a 2.5 s
+  contacted **only on demand** from the "…" menu ("Usage summary…"), loopback-only, with a 2.5 s
   timeout, no background polling, no SQLite reads, and no service launched by the app. It stays out
   of the quota popover. This is a narrowly scoped exception to the "No network backend" rule.
 - **Honesty of states.** Live, cached, ledger-only or partial data is labelled as such; never
@@ -58,8 +63,10 @@ telemetry.
 - **No auto-purchase / top-up / subscription change.**
 
 ## Layout
-- `Sources/QuotaCore` — models, readers, codex client, aggregation (platform-independent).
-- `Sources/QuotaBarApp` — AppKit status item + SwiftUI popover.
+- `Sources/QuotaCore` — models, readers, codex client, aggregation (platform-independent);
+  `PanelModel` (what the panel shows) and `UsagePace` (projections) are pure and tested.
+- `Sources/QuotaBarApp` — AppKit status item + SwiftUI popover (`PanelView` → `AccountView` →
+  `WindowChart`), `MenuBarIcon`, Settings panes.
 - `Tests/QuotaCoreTests` — fixture-driven executable check harness (`swift run QuotaCoreChecks`).
 - `Scripts/` — bundle, install, uninstall.
 - `docs/` — design, data sources, user guide, uninstall.
@@ -74,5 +81,9 @@ Scripts/install.sh
 
 ## Verification
 - `AIQuotaBar --probe` prints JSON snapshots without UI (acceptance check).
-- `AIQuotaBar --render-preview <png>` renders the popover with fixture data for visual review.
+- `AIQuotaBar --render-preview <png> [--appearance dark] [--fixture live|low|stale|unavailable|real]
+  [--expand <provider id>]` renders the panel; `--render-settings <png> --settings-tab 0…4` and
+  `--render-meter <png>` the other views. `real` reads this Mac's accounts.
+- `AIQuotaBar --demo [seconds]` shows the real menu-bar item and panel beside a running copy and reports
+  sizes, focus and Escape. Glass is visible only there, not in the PNGs.
 - Never edit global agent configuration as part of app work.

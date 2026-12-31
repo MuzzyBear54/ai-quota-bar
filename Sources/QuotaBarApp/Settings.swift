@@ -59,7 +59,7 @@ final class Settings: ObservableObject {
         if let defaults {
             self.defaults = defaults
         } else {
-            self.defaults = UserDefaults(suiteName: Self.suiteName) ?? .standard
+            self.defaults = ClaudeProbePolicy.preferenceDefaults ?? .standard
         }
         self.persistsPreferences = persist
         self.autoRefreshSeconds = self.defaults.object(forKey: Keys.autoRefreshSeconds) as? Int ?? 300

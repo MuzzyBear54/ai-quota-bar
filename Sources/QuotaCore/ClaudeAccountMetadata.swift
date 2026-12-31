@@ -331,7 +331,8 @@ public extension ProviderSnapshot {
             diagnostic: diagnostic,
             provenance: provenance,
             sourceSummary: sourceSummary,
-            details: details + extra
+            details: details + extra,
+            loginExpiresAt: loginExpiresAt
         )
     }
 }

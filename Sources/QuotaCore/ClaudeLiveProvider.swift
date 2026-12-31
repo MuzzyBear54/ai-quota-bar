@@ -642,6 +642,22 @@ public actor ClaudeLiveProbeGate {
         )
     }
 
+    /// Takes over a validated reading that another process of this app (such
+    /// as `--probe`) has made, or that was made before a restart, so that the
+    /// same read does not run twice. Older readings, readings from the future
+    /// and a stored violation leave the gate as it is.
+    public func adopt(_ reading: ClaudeLiveReading, now: Date) {
+        guard inFlight == nil,
+              reading.capturedAt > (lastSuccessAt ?? .distantPast),
+              reading.capturedAt >= (lastAttemptAt ?? .distantPast),
+              reading.capturedAt <= now else { return }
+        if case .violation = lastOutcome { return }
+        lastAttemptAt = reading.capturedAt
+        lastSuccessAt = reading.capturedAt
+        lastOutcome = .success(reading)
+        lastReading = reading
+    }
+
     /// - Parameters:
     ///   - force: skips the cooldown. It never starts a second concurrent probe
     ///     and never re-probes over a stored violation.
@@ -681,22 +697,24 @@ public actor ClaudeLiveProbeGate {
     }
 }
 
-/// Thread-safe, one-shot "probe now" request shared by copies of a provider.
+/// Thread-safe, one-shot request for a new probe, shared by copies of a
+/// provider. It holds the oldest reading that is still good enough: 0 means
+/// "probe now".
 private final class ClaudeProbeRequest: @unchecked Sendable {
     private let lock = NSLock()
-    private var pending = false
+    private var maximumAge: TimeInterval?
 
-    func set() {
+    func set(maximumAge age: TimeInterval) {
         lock.lock()
-        pending = true
+        maximumAge = min(maximumAge ?? age, age)
         lock.unlock()
     }
 
-    func consume() -> Bool {
+    func consume() -> TimeInterval? {
         lock.lock()
         defer { lock.unlock() }
-        let value = pending
-        pending = false
+        let value = maximumAge
+        maximumAge = nil
         return value
     }
 }
@@ -787,9 +805,6 @@ public struct ClaudeCLIProbe: ClaudeLiveSource {
         }
 
         let process = Process()
-        let stdoutPipe = Pipe()
-        let stderrPipe = Pipe()
-
         process.executableURL = executable
         process.currentDirectoryURL = workingDirectory
         process.arguments = [
@@ -802,44 +817,19 @@ public struct ClaudeCLIProbe: ClaudeLiveSource {
         ]
         process.environment = Self.childEnvironment(configDirectory: configDirectory)
         process.standardInput = FileHandle.nullDevice
-        process.standardOutput = stdoutPipe
-        process.standardError = stderrPipe
 
+        let result: BoundedProcess.Result
         do {
-            try process.run()
+            result = try BoundedProcess.run(process, timeout: timeout)
         } catch {
             return .failure("could not launch claude")
         }
 
-        let deadline = Date().addingTimeInterval(timeout)
-        while process.isRunning, Date() < deadline {
-            usleep(20_000)
-        }
-
-        var timedOut = false
-        if process.isRunning {
-            timedOut = true
-            process.terminate()
-            let graceDeadline = Date().addingTimeInterval(0.5)
-            while process.isRunning, Date() < graceDeadline {
-                usleep(20_000)
-            }
-            if process.isRunning {
-                kill(process.processIdentifier, SIGKILL)
-            }
-        }
-        process.waitUntilExit()
-
-        let output = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-        let errorOutput = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-        try? stdoutPipe.fileHandleForReading.close()
-        try? stderrPipe.fileHandleForReading.close()
-
         return ClaudeProbeOutputClassifier.classify(
-            stdout: output,
-            stderr: String(decoding: errorOutput, as: UTF8.self),
-            terminationStatus: process.terminationStatus,
-            timedOut: timedOut,
+            stdout: result.stdout,
+            stderr: String(decoding: result.stderr, as: UTF8.self),
+            terminationStatus: result.status,
+            timedOut: result.timedOut,
             capturedAt: now,
             now: now,
             timeZone: timeZone
@@ -980,7 +970,9 @@ public struct ClaudeControllerScope: Sendable, Equatable {
         if let status {
             switch status.lowercased() {
             case "exhausted", "paused", "blocked", "backoff":
-                if let until {
+                if let until, until <= now {
+                    badge = nil
+                } else if let until {
                     badge = "OpenCode paused · \(formatter.string(from: until))"
                 } else {
                     badge = "OpenCode paused"
@@ -1029,6 +1021,9 @@ public struct ClaudeLiveProvider: QuotaProvider {
     /// Normalized usage time series for the capacity comparison. `nil`
     /// disables recording.
     public let usageHistory: ClaudeUsageHistory?
+    /// Whether a newer reading in the cache file counts as this process's own.
+    /// On in the app; off for `--probe`, which has to read for itself.
+    public let adoptsSharedReadings: Bool
 
     /// Maximum age of a successful read before probing again: the injected
     /// value, otherwise the current user preference.
@@ -1054,8 +1049,10 @@ public struct ClaudeLiveProvider: QuotaProvider {
         probeInterval: TimeInterval? = nil,
         probeWorkspaceURL: URL? = nil,
         accountMetadataURL: URL? = nil,
-        usageHistory: ClaudeUsageHistory? = nil
+        usageHistory: ClaudeUsageHistory? = nil,
+        adoptsSharedReadings: Bool = false
     ) {
+        self.adoptsSharedReadings = adoptsSharedReadings
         self.id = id
         self.profile = profile
         self.accountMetadataURL = accountMetadataURL
@@ -1103,7 +1100,14 @@ public struct ClaudeLiveProvider: QuotaProvider {
     /// Makes the next `snapshot(now:)` skip the cooldown. A tripped circuit
     /// breaker still prevents any probe.
     public func requestProbeNow() {
-        probeRequest.set()
+        probeRequest.set(maximumAge: 0)
+    }
+
+    /// Makes the next `snapshot(now:)` probe if the last attempt is older than
+    /// `age`. Used when the owner opens the panel. A failed read keeps its
+    /// own retry interval.
+    public func requestProbe(ifOlderThan age: TimeInterval) {
+        probeRequest.set(maximumAge: age)
     }
 
     /// The source-precedence snapshot, decorated with the account metadata
@@ -1118,7 +1122,7 @@ public struct ClaudeLiveProvider: QuotaProvider {
     }
 
     private func coreSnapshot(now: Date) async -> ProviderSnapshot {
-        let requested = probeRequest.consume()
+        let requestedAge = probeRequest.consume()
         let controller: ClaudeControllerScope = usesControllerFallback
             ? ClaudeControllerScope.read(from: controllerStateURL, now: now)
             : ClaudeControllerScope(note: nil, badge: nil, status: nil)
@@ -1129,7 +1133,16 @@ public struct ClaudeLiveProvider: QuotaProvider {
         }
 
         let interval = probeInterval
+        if adoptsSharedReadings, let shared = cache.load() {
+            await gate.adopt(shared, now: now)
+        }
         let history = await gate.history()
+        let requested: Bool = {
+            guard let requestedAge else { return false }
+            guard requestedAge > 0 else { return true }
+            guard let lastAttempt = history.lastAttemptAt, case .success = history.lastOutcome else { return false }
+            return now.timeIntervalSince(lastAttempt) >= requestedAge
+        }()
         let policyProbe = ClaudeProbePolicy.shouldProbe(
             now: now,
             lastAttemptAt: history.lastAttemptAt,
@@ -1241,7 +1254,8 @@ public struct ClaudeLiveProvider: QuotaProvider {
             controllerBadge: controller.badge,
             provenance: .live,
             sourceSummary: "Claude Code local /usage · zero inference",
-            details: details
+            details: details,
+            loginExpiresAt: reading.credentialExpiresAt
         )
     }
 
@@ -1285,7 +1299,8 @@ public struct ClaudeLiveProvider: QuotaProvider {
             diagnostic: reason,
             provenance: .cached,
             sourceSummary: "Claude Code local /usage · cached",
-            details: details
+            details: details,
+            loginExpiresAt: reading.credentialExpiresAt
         )
     }
 
@@ -1594,7 +1609,8 @@ public struct ClaudeLiveProvider: QuotaProvider {
             sourceSummary: usedProbe
                 ? "Claude Code status line + local /usage"
                 : "Claude Code status line · passive",
-            details: details
+            details: details,
+            loginExpiresAt: probe.credentialExpiresAt
         )
     }
 

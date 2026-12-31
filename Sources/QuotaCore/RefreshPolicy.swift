@@ -34,11 +34,16 @@ public enum ClaudeProbePolicy {
 
     /// The user's configured probe interval.
     public static func configuredInterval() -> TimeInterval {
-        // Foundation refuses a suite named after the running app's own bundle
-        // identifier; in that process the same domain is `.standard`.
-        let defaults = UserDefaults(suiteName: preferenceSuiteName)
-            ?? (Bundle.main.bundleIdentifier == preferenceSuiteName ? .standard : nil)
-        return interval(minutes: defaults?.integer(forKey: preferenceKey) ?? 0)
+        interval(minutes: preferenceDefaults?.integer(forKey: preferenceKey) ?? 0)
+    }
+
+    /// The app's preference domain. Foundation refuses, with a log message, a
+    /// suite named after the running app's own bundle identifier; in that
+    /// process the same domain is `.standard`.
+    public static var preferenceDefaults: UserDefaults? {
+        Bundle.main.bundleIdentifier == preferenceSuiteName
+            ? .standard
+            : UserDefaults(suiteName: preferenceSuiteName)
     }
 
     /// True when the next snapshot should bypass the gate cooldown.

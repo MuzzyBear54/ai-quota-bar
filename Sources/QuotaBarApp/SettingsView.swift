@@ -1,37 +1,31 @@
 import AppKit
 import QuotaCore
 import SwiftUI
-import UniformTypeIdentifiers
 
-/// Native settings window. All values persist through `Settings.prefs`; adding
-/// an option never requires a recompile of the monitoring providers.
-struct SettingsView: View {
+/// One pane of the Settings window. Every value is stored in `Settings`.
+struct SettingsPaneView: View {
+    let pane: SettingsPane
     @ObservedObject var viewModel: QuotaViewModel
     @ObservedObject var settings: Settings
 
-    init(viewModel: QuotaViewModel) {
+    init(pane: SettingsPane, viewModel: QuotaViewModel) {
+        self.pane = pane
         self.viewModel = viewModel
         self.settings = viewModel.settings
     }
 
     var body: some View {
-        TabView(selection: tabBinding) {
-            general.tabItem { Label("General", systemImage: "gearshape") }.tag(0)
-            providers.tabItem { Label("Providers", systemImage: "square.grid.2x2") }.tag(1)
-            menuBar.tabItem { Label("Menu Bar", systemImage: "menubar.rectangle") }.tag(2)
-            notifications.tabItem { Label("Notifications", systemImage: "bell") }.tag(3)
-            billing.tabItem { Label("Billing", systemImage: "creditcard") }.tag(4)
-            claude.tabItem { Label("Claude", systemImage: "sparkle") }.tag(5)
+        Group {
+            switch pane {
+            case .general: general
+            case .accounts: accounts
+            case .menuBar: menuBar
+            case .alerts: alerts
+            case .billing: billing
+            }
         }
-        .padding(12)
-        .frame(minWidth: 640, minHeight: 600)
-    }
-
-    private var tabBinding: Binding<Int> {
-        Binding(
-            get: { settings.prefs.settingsTab },
-            set: { value in settings.mutatePreferences { $0.settingsTab = value } }
-        )
+        .formStyle(.grouped)
+        .frame(width: SettingsPane.width, height: pane.height)
     }
 
     private func binding<T>(_ keyPath: WritableKeyPath<AppPreferences, T>) -> Binding<T> {
@@ -41,149 +35,75 @@ struct SettingsView: View {
         )
     }
 
+    /// A switch for the membership of `element` in a stored set.
+    private func membership<T: Hashable>(_ element: T, in keyPath: WritableKeyPath<AppPreferences, Set<T>>) -> Binding<Bool> {
+        Binding(
+            get: { settings.prefs[keyPath: keyPath].contains(element) },
+            set: { isMember in
+                settings.mutatePreferences {
+                    if isMember { $0[keyPath: keyPath].insert(element) } else { $0[keyPath: keyPath].remove(element) }
+                }
+            }
+        )
+    }
+
+    private func name(_ id: ProviderID) -> String { settings.displayName(for: id) }
+
     // MARK: - General
 
     private var general: some View {
         Form {
-            Section("Refresh") {
-                Picker("Auto-refresh", selection: $settings.autoRefreshSeconds) {
-                    ForEach(Settings.autoRefreshOptions, id: \.seconds) { option in
-                        Text(option.label).tag(option.seconds)
-                    }
-                }
-                Picker("Claude probe cadence", selection: $settings.claudeProbeMinutes) {
-                    ForEach(Settings.claudeProbeOptions, id: \.minutes) { option in
-                        Text(option.label).tag(option.minutes)
-                    }
-                }
-                Toggle("Battery-conscious background refresh", isOn: binding(\.batteryConscious))
-                LabeledContent("Effective interval", value: viewModel.refreshIntervalLabel)
-                Text("On battery or in Low Power Mode, scheduled refresh is slowed up to 30 minutes. Manual refresh and the passive Claude status line keep working.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Section("Display") {
-                Toggle("Compact cards", isOn: binding(\.display.compact))
-                Button("Expand all cards") {
-                    settings.mutatePreferences { $0.display.collapsed.removeAll() }
-                }
-                Button("Restore default provider names") {
-                    settings.mutatePreferences { $0.providers.resetNames() }
-                }
-            }
-
-            Section("Launch at Login") {
-                Toggle("Launch at Login", isOn: launchAtLoginBinding)
+            Section {
+                Toggle("Open at login", isOn: launchAtLogin)
                     .disabled(!LaunchAtLogin.isInstalled)
-                if !LaunchAtLogin.isInstalled {
-                    Text("Install the app to ~/Applications to enable launch at login.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                LabeledContent("Shortcut") { ShortcutRecorderView(settings: settings) }
             }
-
-            Section("Global Shortcut") {
-                ShortcutRecorderView(settings: settings)
-            }
-        }
-        .formStyle(.grouped)
-    }
-
-    // MARK: - Providers
-
-    private var providers: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Drag to reorder, or use the arrows. Disabling a provider stops its probes but keeps its settings and history.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button("Default order") {
-                    settings.mutatePreferences { $0.providers.resetOrder() }
-                }
-            }
-
-            List {
-                ForEach(settings.prefs.providers.sanitizedOrder, id: \.self) { id in
-                    ProviderSettingsRow(settings: settings, id: id)
-                        .listRowSeparator(.visible)
-                }
-                .onMove { offsets, destination in
-                    settings.mutatePreferences {
-                        $0.providers.move(fromOffsets: offsets, toOffset: destination)
+            Section {
+                Picker("Check for new readings", selection: $settings.autoRefreshSeconds) {
+                    ForEach(Settings.autoRefreshOptions, id: \.seconds) { option in
+                        Text(option.seconds == 0 ? "Only by hand" : "Every \(Self.minutes(option.seconds / 60))").tag(option.seconds)
                     }
                 }
-            }
-            .listStyle(.inset)
-            .frame(minHeight: 360)
-
-            Text("Identifiers, caches and account attribution never change when you rename, reorder or disable a provider.")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-        }
-        .padding(.top, 6)
-    }
-
-    // MARK: - Menu bar
-
-    private var menuBar: some View {
-        Form {
-            Section("Display") {
-                Picker("Menu bar style", selection: binding(\.menuBarMode)) {
-                    ForEach(MenuBarMode.allCases, id: \.self) { mode in
-                        Text(mode.label).tag(mode)
+                Picker("Ask Claude Code", selection: $settings.claudeProbeMinutes) {
+                    ForEach(Settings.claudeProbeOptions, id: \.minutes) { option in
+                        Text("Every \(Self.minutes(option.minutes))").tag(option.minutes)
                     }
                 }
-                LabeledContent("Preview") {
-                    Text(menuBarPreview)
-                        .font(.system(.body, design: .monospaced))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
+                Toggle("Check less often on battery", isOn: binding(\.batteryConscious))
+            } header: {
+                Text("Readings")
+            } footer: {
+                Text("Opening the panel reads Claude again when its numbers are older than three minutes. After every reset the app reads by itself. No reading uses any quota.")
             }
-
-            Section("Visible providers") {
-                ForEach(settings.prefs.providers.sanitizedOrder, id: \.self) { id in
-                    Toggle(isOn: menuBarVisibilityBinding(id)) {
-                        HStack {
-                            Text(settings.prefs.providers.displayName(for: id))
-                            if !settings.prefs.providers.isEnabled(id) {
-                                Text("monitoring disabled")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
+            Section {
+                Picker("Terminal", selection: binding(\.terminal)) {
+                    ForEach(TerminalChoice.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+                LabeledContent("Start in") {
+                    HStack {
+                        Text(settings.prefs.launchWorkingDirectory.isEmpty
+                            ? "Home folder" : (settings.prefs.launchWorkingDirectory as NSString).abbreviatingWithTildeInPath)
+                            .lineLimit(1).truncationMode(.middle)
+                        if !settings.prefs.launchWorkingDirectory.isEmpty {
+                            Button { settings.mutatePreferences { $0.launchWorkingDirectory = "" } } label: {
+                                Image(systemName: "xmark.circle.fill")
                             }
+                            .buttonStyle(.plain).foregroundStyle(.secondary).help("Use the home folder")
                         }
+                        Button("Choose…", action: chooseWorkingDirectory)
                     }
-                    .disabled(!settings.prefs.providers.isEnabled(id))
                 }
-            }
-
-            Section("Low-quota warnings") {
-                ThresholdSlider(
-                    title: "Low at",
-                    value: binding(\.thresholds.low),
-                    range: 0.05...0.50
-                )
-                ThresholdSlider(
-                    title: "Critical at",
-                    value: binding(\.thresholds.critical),
-                    range: 0.01...0.20
-                )
-                Text("Warnings use a number, a symbol (! or ✕) and text; colour is never the only cue. Stale or unavailable readings never count as exhausted.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .formStyle(.grouped)
-        .onChange(of: settings.prefs.thresholds.low) { _, newValue in
-            if settings.prefs.thresholds.critical > newValue {
-                settings.mutatePreferences { $0.thresholds.critical = newValue }
+            } header: {
+                Text("Open Claude in Terminal")
+            } footer: {
+                Text("Opens a new window with the account you choose. It sends no message and leaves running sessions alone.")
             }
         }
     }
 
-    private var launchAtLoginBinding: Binding<Bool> {
+    private static func minutes(_ count: Int) -> String { count == 1 ? "minute" : "\(count) minutes" }
+
+    private var launchAtLogin: Binding<Bool> {
         Binding(
             get: { settings.launchAtLogin },
             set: { enabled in
@@ -194,130 +114,152 @@ struct SettingsView: View {
         )
     }
 
-    private var menuBarPreview: String {
-        let segments = MenuBarComposer.segments(
-            mode: settings.prefs.menuBarMode,
-            snapshots: viewModel.snapshots,
-            preferences: settings.prefs.providers,
-            thresholds: settings.prefs.thresholds,
-            now: Date()
-        )
-        return MenuBarComposer.plainTitle(segments, mode: settings.prefs.menuBarMode)
+    private func chooseWorkingDirectory() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        if panel.runModal() == .OK, let url = panel.url {
+            settings.mutatePreferences { $0.launchWorkingDirectory = url.path }
+        }
     }
 
-    private func menuBarVisibilityBinding(_ id: ProviderID) -> Binding<Bool> {
-        Binding(
-            get: { settings.prefs.providers.menuBarVisible.contains(id) },
-            set: { visible in
-                settings.mutatePreferences {
-                    if visible { $0.providers.menuBarVisible.insert(id) }
-                    else { $0.providers.menuBarVisible.remove(id) }
+    // MARK: - Accounts
+
+    private var accounts: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            List {
+                ForEach(settings.prefs.providers.sanitizedOrder, id: \.self) { id in
+                    AccountSettingsRow(settings: settings, id: id)
+                }
+                .onMove { offsets, destination in
+                    settings.mutatePreferences { $0.providers.move(fromOffsets: offsets, toOffset: destination) }
                 }
             }
-        )
+            .listStyle(.inset(alternatesRowBackgrounds: false))
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            HStack {
+                Text("Drag to reorder. An account that is off is not read.")
+                    .font(.callout).foregroundStyle(.secondary)
+                Spacer()
+                Button("Restore Defaults") {
+                    settings.mutatePreferences { $0.providers.resetOrder(); $0.providers.resetNames() }
+                }
+                .help("Restores the names and the order")
+            }
+        }
+        .padding(20)
     }
 
-    // MARK: - Notifications
+    // MARK: - Menu bar
 
-    private var notifications: some View {
+    private var menuBar: some View {
         Form {
-            Section("Permission") {
-                LabeledContent("Status", value: NotificationService.shared.authorizationLabel)
-                HStack {
-                    Button("Request permission") {
-                        Task { _ = await NotificationService.shared.requestAuthorization() }
-                    }
-                    Button("Send test notification") {
-                        Task { await NotificationService.shared.sendTestNotification() }
-                    }
+            Section {
+                Picker("Show", selection: binding(\.menuBarMode)) {
+                    Text("Meter").tag(MenuBarMode.minimal)
+                    Divider()
+                    ForEach(MenuBarMode.allCases.filter { $0 != .minimal }, id: \.self) { Text($0.label).tag($0) }
                 }
-                if let error = NotificationService.shared.lastDeliveryError {
-                    Text(error)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                LabeledContent("Now") { MenuBarPreview(viewModel: viewModel) }
+            } footer: {
+                Text(settings.prefs.menuBarMode == .minimal
+                    ? "One bar per account: what is left of its tightest window. A bar turns amber or red when it runs low."
+                    : "Accounts that run low are marked with !, !! or ✕.")
+            }
+            Section("Accounts in the menu bar") {
+                ForEach(settings.prefs.providers.enabledInOrder, id: \.self) { id in
+                    Toggle(name(id), isOn: membership(id, in: \.providers.menuBarVisible))
                 }
             }
+            Section("Running low") {
+                threshold("Amber below", \.thresholds.low, 0.05...0.50)
+                threshold("Red below", \.thresholds.critical, 0.01...0.20)
+            }
+        }
+        .onChange(of: settings.prefs.thresholds.low) { _, low in
+            if settings.prefs.thresholds.critical > low {
+                settings.mutatePreferences { $0.thresholds.critical = low }
+            }
+        }
+    }
 
-            Section("Events") {
-                Toggle("Enable notifications", isOn: Binding(
+    private func threshold(
+        _ title: String,
+        _ keyPath: WritableKeyPath<AppPreferences, Double>,
+        _ range: ClosedRange<Double>
+    ) -> some View {
+        LabeledContent(title) {
+            HStack {
+                Slider(value: binding(keyPath), in: range).frame(width: 190)
+                Text(QuotaFormat.percentRemaining(settings.prefs[keyPath: keyPath]))
+                    .monospacedDigit().foregroundStyle(.secondary).frame(width: 38, alignment: .trailing)
+            }
+        }
+    }
+
+    // MARK: - Alerts
+
+    private var alerts: some View {
+        let isOn = settings.prefs.notifications.enabled
+        return Form {
+            Section {
+                Toggle("Send notifications", isOn: Binding(
                     get: { settings.prefs.notifications.enabled },
                     set: { enabled in
                         settings.mutatePreferences { $0.notifications.enabled = enabled }
-                        if enabled {
-                            Task { _ = await NotificationService.shared.requestAuthorization() }
-                        }
+                        if enabled { Task { _ = await NotificationService.shared.requestAuthorization() } }
                     }
                 ))
+                LabeledContent("macOS permission") {
+                    HStack {
+                        Text(NotificationService.shared.authorizationLabel)
+                        Button("Send a Test") { Task { await NotificationService.shared.sendTestNotification() } }
+                            .disabled(!isOn)
+                    }
+                }
+                if let error = NotificationService.shared.lastDeliveryError {
+                    Text(error).font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            Section("When") {
                 ForEach(NotificationRule.allCases, id: \.self) { rule in
-                    Toggle(rule.label, isOn: ruleBinding(rule))
-                        .disabled(!settings.prefs.notifications.enabled)
+                    Toggle(rule.label, isOn: membership(rule, in: \.notifications.rules))
+                }
+                Stepper(value: binding(\.notifications.failureThreshold), in: 1...20) {
+                    LabeledContent("Failed readings before an alert", value: "\(settings.prefs.notifications.failureThreshold)")
+                }
+                Stepper(value: binding(\.notifications.billingLeadDays), in: 0...30) {
+                    LabeledContent("Days before a charge", value: "\(settings.prefs.notifications.billingLeadDays)")
                 }
             }
-
-            Section("Accounts") {
-                Text("Quota, failure and billing notifications apply to the selected accounts.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                ForEach(settings.prefs.providers.sanitizedOrder, id: \.self) { id in
-                    Toggle(settings.prefs.providers.displayName(for: id), isOn: notificationProviderBinding(id))
-                        .disabled(!settings.prefs.notifications.enabled)
-                }
-            }
-
-            Section("Per-account overrides") {
-                Text("Each account uses the global rules unless you customize it here.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                ForEach(settings.prefs.providers.sanitizedOrder, id: \.self) { id in
-                    DisclosureGroup(settings.prefs.providers.displayName(for: id)) {
+            .disabled(!isOn)
+            Section {
+                ForEach(settings.prefs.providers.enabledInOrder, id: \.self) { id in
+                    DisclosureGroup {
                         ForEach(NotificationRule.allCases, id: \.self) { rule in
                             Toggle(rule.label, isOn: overrideBinding(id, rule))
                         }
-                        Button("Use global rules for \(settings.prefs.providers.displayName(for: id))") {
+                        Button("Same as the Others") {
                             settings.mutatePreferences { $0.notifications.clearOverride(for: id) }
                         }
-                        .font(.caption)
+                    } label: {
+                        Toggle(name(id), isOn: membership(id, in: \.notifications.providers))
                     }
-                    .disabled(!settings.prefs.notifications.providers.contains(id))
+                }
+            } header: {
+                Text("For")
+            } footer: {
+                HStack {
+                    Text("Open an account to give it its own choices.")
+                    Spacer()
+                    Button("Forget Sent Alerts") { settings.mutatePreferences { $0.alertStore = AlertStore() } }
+                        .controlSize(.small)
+                        .help("Alerts that were sent once can be sent again")
                 }
             }
-
-            Section("Thresholds") {
-                Stepper(
-                    "Failure after \(settings.prefs.notifications.failureThreshold) consecutive failures",
-                    value: Binding(
-                        get: { settings.prefs.notifications.failureThreshold },
-                        set: { value in settings.mutatePreferences { $0.notifications.failureThreshold = max(1, value) } }
-                    ),
-                    in: 1...20
-                )
-                Button("Reset notification history") {
-                    settings.mutatePreferences { $0.alertStore = AlertStore() }
-                }
-                Stepper(
-                    "Billing reminder \(settings.prefs.notifications.billingLeadDays) days before",
-                    value: Binding(
-                        get: { settings.prefs.notifications.billingLeadDays },
-                        set: { value in settings.mutatePreferences { $0.notifications.billingLeadDays = max(0, min(30, value)) } }
-                    ),
-                    in: 0...30
-                )
-            }
+            .disabled(!isOn)
         }
-        .formStyle(.grouped)
         .onAppear { NotificationService.shared.refreshAuthorization() }
-    }
-
-    private func ruleBinding(_ rule: NotificationRule) -> Binding<Bool> {
-        Binding(
-            get: { settings.prefs.notifications.rules.contains(rule) },
-            set: { enabled in
-                settings.mutatePreferences {
-                    if enabled { $0.notifications.rules.insert(rule) }
-                    else { $0.notifications.rules.remove(rule) }
-                }
-            }
-        )
     }
 
     private func overrideBinding(_ id: ProviderID, _ rule: NotificationRule) -> Binding<Bool> {
@@ -333,156 +275,59 @@ struct SettingsView: View {
         )
     }
 
-    private func notificationProviderBinding(_ id: ProviderID) -> Binding<Bool> {
-        Binding(
-            get: { settings.prefs.notifications.providers.contains(id) },
-            set: { enabled in
-                settings.mutatePreferences {
-                    if enabled { $0.notifications.providers.insert(id) }
-                    else { $0.notifications.providers.remove(id) }
-                }
-            }
-        )
-    }
-
     // MARK: - Billing
 
     private var billing: some View {
         Form {
-            Section {
-                Text("Billing information is entered manually and shown as an estimate. It never reads receipts, e-mail or billing APIs, and it never changes quota data.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            Section {} footer: {
+                Text("Your own notes, for the reminder and the details in the panel. The app reads no bills.")
             }
             ForEach(BillingPreferences.supportedProviders, id: \.self) { id in
-                Section(settings.prefs.providers.displayName(for: id)) {
-                    BillingEditor(settings: settings, id: id)
-                }
+                Section(name(id)) { BillingEditor(settings: settings, id: id) }
             }
-        }
-        .formStyle(.grouped)
-    }
-
-    // MARK: - Claude
-
-    private var claude: some View {
-        Form {
-            Section("Quick launch") {
-                Picker("Terminal", selection: binding(\.terminal)) {
-                    ForEach(TerminalChoice.allCases, id: \.self) { choice in
-                        Text(choice.label).tag(choice)
-                    }
-                }
-                HStack {
-                    TextField("Default working directory", text: binding(\.launchWorkingDirectory))
-                        .textFieldStyle(.roundedBorder)
-                    Button("Choose…") { chooseWorkingDirectory() }
-                }
-                HStack {
-                    Button("Launch Claude 1") { launch(.primary) }
-                    Button("Launch Claude 2") { launch(.secondary) }
-                    Button("Launch Claude Work") { launch(.work) }
-                    Spacer()
-                }
-                Text("Launches a new terminal window using the selected profile explicitly. It never submits a prompt, switches accounts or stops an existing session. Aliases are not required.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Section("Profiles") {
-                ForEach(ClaudeLaunchProfile.allCases, id: \.self) { profile in
-                    LabeledContent(profile.title, value: "\(profile.displayDirectory) · \(profile.alias)")
-                }
-                Text("Each account is monitored independently with its own login, cache and status line. Only Claude 1 may fall back to the OpenCode controller telemetry. Claude Work is an organization's Enterprise seat; its card shows the seat and whether usage beyond the plan limit could be billed.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .formStyle(.grouped)
-    }
-
-    private func chooseWorkingDirectory() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
-        if panel.runModal() == .OK, let url = panel.url {
-            settings.mutatePreferences { $0.launchWorkingDirectory = url.path }
-        }
-    }
-
-    private func launch(_ profile: ClaudeLaunchProfile) {
-        if let error = ClaudeLauncher.launch(profile: profile, settings: settings) {
-            let alert = NSAlert()
-            alert.messageText = "Could not launch \(profile.title)"
-            alert.informativeText = error
-            alert.addButton(withTitle: "OK")
-            NSApp.activate(ignoringOtherApps: true)
-            alert.runModal()
         }
     }
 }
 
-// MARK: - Provider row
+// MARK: - Account row
 
-private struct ProviderSettingsRow: View {
+private struct AccountSettingsRow: View {
     @ObservedObject var settings: Settings
     let id: ProviderID
 
+    private var isOn: Bool { settings.prefs.providers.isEnabled(id) }
+
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "line.3.horizontal")
-                .foregroundStyle(.tertiary)
-                .help("Drag to reorder")
-            Toggle("", isOn: enabledBinding)
-                .labelsHidden()
-                .help("Monitor this provider")
-            ProviderMarkView(provider: id)
-            VStack(alignment: .leading, spacing: 2) {
-                TextField(id.displayName, text: nameBinding)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(maxWidth: 220)
-                Text(id.rawValue)
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-            }
-            Spacer()
-            Button { move(-1) } label: { Image(systemName: "chevron.up") }
-                .buttonStyle(.borderless)
-                .help("Move up")
-            Button { move(1) } label: { Image(systemName: "chevron.down") }
-                .buttonStyle(.borderless)
-                .help("Move down")
-            Toggle("Menu bar", isOn: menuBarBinding)
-                .toggleStyle(.checkbox)
-                .disabled(!settings.prefs.providers.isEnabled(id))
-            Button {
-                settings.mutatePreferences { $0.providers.resetName(for: id) }
-            } label: {
-                Image(systemName: "arrow.uturn.backward")
-            }
-            .buttonStyle(.borderless)
-            .help("Restore default name")
+        HStack(spacing: 10) {
+            Image(systemName: "line.3.horizontal").foregroundStyle(.tertiary).accessibilityHidden(true)
+            ProviderMarkView(provider: id).opacity(isOn ? 1 : 0.4)
+            TextField(id.displayName, text: nameBinding)
+                .textFieldStyle(.plain)
+                .foregroundStyle(isOn ? .primary : .secondary)
+            Toggle("Read \(settings.displayName(for: id))", isOn: Binding(
+                get: { isOn },
+                set: { enabled in settings.mutatePreferences { $0.providers.setEnabled(enabled, for: id) } }
+            ))
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .controlSize(.mini)
         }
-        .padding(.vertical, 3)
+        .padding(.vertical, 6)
+        .contextMenu {
+            Button("Move Up") { move(-1) }
+            Button("Move Down") { move(1) }
+            Divider()
+            Button("Restore Name") { settings.mutatePreferences { $0.providers.resetName(for: id) } }
+        }
+        .accessibilityAction(named: "Move up") { move(-1) }
+        .accessibilityAction(named: "Move down") { move(1) }
     }
 
     private func move(_ delta: Int) {
         var order = settings.prefs.providers.sanitizedOrder
-        guard let index = order.firstIndex(of: id) else { return }
-        let target = index + delta
-        guard order.indices.contains(target) else { return }
-        order.swapAt(index, target)
+        guard let index = order.firstIndex(of: id), order.indices.contains(index + delta) else { return }
+        order.swapAt(index, index + delta)
         settings.mutatePreferences { $0.providers.order = order }
-    }
-
-    private var enabledBinding: Binding<Bool> {
-        Binding(
-            get: { settings.prefs.providers.isEnabled(id) },
-            set: { enabled in
-                settings.mutatePreferences { $0.providers.setEnabled(enabled, for: id) }
-            }
-        )
     }
 
     private var nameBinding: Binding<String> {
@@ -497,40 +342,34 @@ private struct ProviderSettingsRow: View {
             }
         )
     }
-
-    private var menuBarBinding: Binding<Bool> {
-        Binding(
-            get: { settings.prefs.providers.menuBarVisible.contains(id) },
-            set: { visible in
-                settings.mutatePreferences {
-                    if visible { $0.providers.menuBarVisible.insert(id) }
-                    else { $0.providers.menuBarVisible.remove(id) }
-                }
-            }
-        )
-    }
 }
 
-// MARK: - Small controls
+// MARK: - Menu bar preview
 
-private struct ThresholdSlider: View {
-    let title: String
-    @Binding var value: Double
-    let range: ClosedRange<Double>
+private struct MenuBarPreview: View {
+    @ObservedObject var viewModel: QuotaViewModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack {
-                Text(title)
-                Spacer()
-                Text("\(Int((value * 100).rounded()))% remaining")
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-            }
-            Slider(value: $value, in: range, step: 0.01)
+        let prefs = viewModel.settings.prefs
+        if prefs.menuBarMode == .minimal {
+            Image(nsImage: MenuBarIcon.meter(MenuBarMeter.levels(
+                snapshots: viewModel.snapshots, preferences: prefs.providers,
+                thresholds: prefs.thresholds, now: viewModel.now
+            )))
+        } else {
+            Text(MenuBarComposer.plainTitle(
+                MenuBarComposer.segments(
+                    mode: prefs.menuBarMode, snapshots: viewModel.snapshots, preferences: prefs.providers,
+                    thresholds: prefs.thresholds, now: viewModel.now
+                ),
+                mode: prefs.menuBarMode
+            ))
+            .monospacedDigit().lineLimit(1).truncationMode(.tail)
         }
     }
 }
+
+// MARK: - Billing editor
 
 private struct BillingEditor: View {
     @ObservedObject var settings: Settings
@@ -539,49 +378,23 @@ private struct BillingEditor: View {
     private var info: BillingInfo { settings.prefs.billing.info(for: id) }
 
     var body: some View {
-        Toggle("Show billing information", isOn: enabledBinding)
-        Picker("Cycle", selection: cycleBinding) {
-            ForEach(BillingCycle.allCases, id: \.self) { cycle in
-                Text(cycle.label).tag(cycle)
+        Toggle("Keep track", isOn: enabledBinding)
+        if info.enabled {
+            Picker("Paid", selection: cycleBinding) {
+                ForEach(BillingCycle.allCases, id: \.self) { Text($0.label).tag($0) }
             }
-        }
-        .disabled(!info.enabled)
-        HStack {
-            Text("Amount")
-            Spacer()
-            TextField("Amount", value: amountBinding, format: .number.precision(.fractionLength(2)))
-                .labelsHidden()
-                .textFieldStyle(.roundedBorder)
-                .frame(width: 100)
-            Picker("Currency", selection: currencyBinding) {
-                ForEach(["USD", "EUR", "GBP", "ILS"], id: \.self) { code in
-                    Text(code).tag(code)
+            LabeledContent("Amount") {
+                HStack {
+                    TextField("Amount", value: amountBinding, format: .number.precision(.fractionLength(2)))
+                        .labelsHidden().multilineTextAlignment(.trailing).frame(width: 80)
+                    Picker("Currency", selection: currencyBinding) {
+                        ForEach(["USD", "EUR", "GBP", "ILS"], id: \.self) { Text($0).tag($0) }
+                    }
+                    .labelsHidden().fixedSize()
                 }
             }
-            .labelsHidden()
-            .frame(width: 90)
+            DatePicker("Next or last charge", selection: anchorBinding, displayedComponents: .date)
         }
-        .disabled(!info.enabled)
-        DatePicker(
-            "Next (or last) charge",
-            selection: anchorBinding,
-            displayedComponents: .date
-        )
-        .disabled(!info.enabled)
-        Text(info.enabled
-            ? "Renewals preserve this billing day. The date and amount are estimates, not a provider bill."
-            : "No billing information is shown for this provider.")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-    }
-
-    private func move(_ delta: Int) {
-        var order = settings.prefs.providers.sanitizedOrder
-        guard let index = order.firstIndex(of: id) else { return }
-        let target = index + delta
-        guard order.indices.contains(target) else { return }
-        order.swapAt(index, target)
-        settings.mutatePreferences { $0.providers.order = order }
     }
 
     private var enabledBinding: Binding<Bool> {
@@ -660,44 +473,31 @@ private struct ShortcutRecorderView: View {
     @State private var error: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .trailing, spacing: 4) {
             HStack {
-                Text(settings.prefs.shortcut.isValid
-                    ? settings.prefs.shortcut.display
-                    : "Disabled")
-                    .font(.system(.body, design: .monospaced))
-                Spacer()
-                Button(recording ? "Press keys…" : "Record shortcut") {
+                Button(recording ? "Type a shortcut…" : settings.prefs.shortcut.isValid ? settings.prefs.shortcut.display : "None") {
                     recording ? stop() : start()
                 }
-                Button("Disable") {
-                    stop()
-                    settings.mutatePreferences { $0.shortcut.enabled = false }
-                    _ = GlobalHotKey.shared.apply(settings.prefs.shortcut)
+                .help("Click, then press the keys. Escape cancels.")
+                Menu("Shortcut options", systemImage: "ellipsis.circle") {
+                    Button("Use \(ShortcutSetting.defaultValue.display)") { set(.defaultValue) }
+                    Button("No Shortcut") {
+                        stop()
+                        settings.mutatePreferences { $0.shortcut.enabled = false }
+                        _ = GlobalHotKey.shared.apply(settings.prefs.shortcut)
+                    }
                 }
-                Button("Default") {
-                    stop()
-                    settings.mutatePreferences { $0.shortcut = .defaultValue }
-                    _ = GlobalHotKey.shared.apply(settings.prefs.shortcut)
-                }
+                .labelStyle(.iconOnly).menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
             }
-            if let error {
-                Text(error).font(.caption).foregroundStyle(.secondary)
-            } else if GlobalHotKey.shared.isRegistered {
-                Text("Active while AI Quota Bar is running.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else if recording {
-                Text("Press a modifier + key. Escape cancels.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else {
-                Text("The default ⌃⌥⌘Q works while another app is active and needs no Accessibility permission.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+            if let error { Text(error).font(.callout).foregroundStyle(.secondary) }
         }
         .onDisappear { stop() }
+    }
+
+    private func set(_ shortcut: ShortcutSetting) {
+        stop()
+        settings.mutatePreferences { $0.shortcut = shortcut }
+        _ = GlobalHotKey.shared.apply(shortcut)
     }
 
     private func start() {

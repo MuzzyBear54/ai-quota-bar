@@ -3,18 +3,19 @@ import Combine
 import QuotaCore
 import SwiftUI
 
-/// Owns the `NSStatusItem`, the popover, the global shortcut and the
-/// context menu. Left-click keeps the existing toggle behaviour.
+/// Owns the `NSStatusItem`, the popover, the global shortcut and the context
+/// menu. A click toggles the panel, a right-click opens the menu.
 @MainActor
-final class StatusItemController: NSObject, NSPopoverDelegate, NSMenuDelegate {
+final class StatusItemController: NSObject, NSPopoverDelegate {
     private let viewModel: QuotaViewModel
     private var statusItem: NSStatusItem?
     private let popover = NSPopover()
+    private var panelHost: NSHostingController<PanelView>?
     private var outsideClickMonitor: Any?
     private var cancellables = Set<AnyCancellable>()
     private var menuRefreshTimer: Timer?
-    private var contextMenu: NSMenu?
     private var appliedShortcut: ShortcutSetting?
+    private var shownLevels: [MeterLevel] = []
 
     init(viewModel: QuotaViewModel) {
         self.viewModel = viewModel
@@ -26,26 +27,21 @@ final class StatusItemController: NSObject, NSPopoverDelegate, NSMenuDelegate {
         statusItem = item
 
         if let button = item.button {
-            button.image = Self.iconImage()
-            button.image?.isTemplate = true
+            button.image = MenuBarIcon.placeholder()
             button.imagePosition = .imageLeading
-            button.toolTip = "AI Quotas"
+            button.toolTip = "AI quotas"
             button.target = self
             button.action = #selector(statusItemClicked(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
 
         popover.behavior = .transient
-        popover.animates = false
-        popover.contentSize = NSSize(width: 392, height: 620)
-        let host = NSHostingView(rootView: PopoverView(
-            viewModel: viewModel,
-            onClose: { [weak self] in self?.popover.performClose(nil) }
-        ))
-        let contentVC = NSViewController()
-        contentVC.view = host
-        popover.contentViewController = contentVC
         popover.delegate = self
+        let host = NSHostingController(rootView: panel(maximumHeight: 760))
+        // The popover follows the size of its content, also while it is open.
+        host.sizingOptions = .preferredContentSize
+        popover.contentViewController = host
+        panelHost = host
 
         observeState()
         updateStatusItem()
@@ -105,19 +101,27 @@ final class StatusItemController: NSObject, NSPopoverDelegate, NSMenuDelegate {
             now: Date()
         )
 
-        guard !segments.isEmpty else {
+        if prefs.menuBarMode == .minimal || segments.isEmpty {
+            let levels = MenuBarMeter.levels(
+                snapshots: viewModel.snapshots,
+                preferences: prefs.providers,
+                thresholds: prefs.thresholds,
+                now: Date()
+            )
             button.attributedTitle = NSAttributedString(string: "")
-            button.image = Self.iconImage()
-            button.image?.isTemplate = true
-            button.toolTip = "AI Quotas"
-            return
-        }
-
-        if prefs.menuBarMode == .minimal {
-            button.attributedTitle = NSAttributedString(string: "")
-            button.image = Self.iconImage()
-            button.image?.isTemplate = true
-            button.toolTip = minimalTooltip()
+            if viewModel.snapshots.isEmpty || levels.isEmpty {
+                button.image = MenuBarIcon.placeholder()
+            } else if levels != shownLevels || button.image == nil {
+                button.image = MenuBarIcon.meter(levels)
+            }
+            shownLevels = levels
+            // The panel's own list rests while the panel is closed.
+            var shown = prefs.providers
+            shown.enabled.formIntersection(shown.menuBarVisible)
+            let summary = MenuBarMeter.summary(
+                PanelModel.accounts(snapshots: viewModel.snapshots, preferences: shown, now: Date())
+            )
+            button.toolTip = summary.isEmpty ? "AI quotas" : summary
             return
         }
 
@@ -140,7 +144,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate, NSMenuDelegate {
                 result.append(NSAttributedString(string: "  "))
             }
             if segment.showsIcon, let provider = segment.provider {
-                if let icon = Self.menuBarIcon(for: provider) {
+                if let icon = MenuBarIcon.mark(provider) {
                     let attachment = NSTextAttachment()
                     attachment.image = icon
                     attachment.bounds = CGRect(x: 0, y: -2, width: 13, height: 13)
@@ -189,43 +193,6 @@ final class StatusItemController: NSObject, NSPopoverDelegate, NSMenuDelegate {
         return (result, tooltipLines.joined(separator: "\n"))
     }
 
-    private func minimalTooltip() -> String {
-        let prefs = viewModel.settings.prefs
-        var lines = ["AI Quotas"]
-        if let next = viewModel.nextReset {
-            let name = prefs.providers.displayName(for: next.provider)
-            lines.append("Next reset: \(name) · \(next.windowLabel) · \(QuotaFormat.resetCountdown(to: next.resetsAt, now: Date()))")
-        }
-        return lines.joined(separator: "\n")
-    }
-
-    @MainActor private static func menuBarIcon(for provider: ProviderID) -> NSImage? {
-        // Render the same stylized provider mark used in the popover as a
-        // template image. AppKit tints it for light/dark menu bars.
-        let content: AnyView
-        switch provider {
-        case .openAI:
-            content = AnyView(ProviderMark.OpenAI().fill(Color.white))
-        case .claudePro, .claudeProSecondary, .claudeWork:
-            content = AnyView(ProviderMark.Claude().fill(Color.white))
-        case .antigravityGemini, .antigravityClaude:
-            content = AnyView(ProviderMark.GoogleSpark().fill(Color.white))
-        case .geminiAPI:
-            content = AnyView(ProviderMark.Gemini().stroke(Color.white, lineWidth: 1.4))
-        case .deepSeek:
-            content = AnyView(ProviderMark.DeepSeek().stroke(Color.white, lineWidth: 1.6))
-        }
-        let renderer = ImageRenderer(
-            content: content
-                .frame(width: 13, height: 13)
-                .padding(1)
-        )
-        renderer.scale = 2
-        guard let image = renderer.nsImage else { return nil }
-        image.isTemplate = true
-        return image
-    }
-
     // MARK: - Click, popover, pin
 
     @objc private func statusItemClicked(_ sender: Any?) {
@@ -254,32 +221,19 @@ final class StatusItemController: NSObject, NSPopoverDelegate, NSMenuDelegate {
 
     private func showPopover(_ sender: Any?) {
         guard let button = statusItem?.button, !popover.isShown else { return }
-        updateContentSize()
+        if let screen = button.window?.screen ?? NSScreen.main {
+            panelHost?.rootView = panel(maximumHeight: screen.visibleFrame.height - 40)
+        }
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        // Lets the panel take Escape and its shortcuts without activating the app.
+        popover.contentViewController?.view.window?.makeKey()
         applyPinBehavior()
-        viewModel.startClock()
-        viewModel.syncLaunchAtLogin()
-        viewModel.maybeRefreshIfStale()
+        viewModel.panelOpened()
     }
 
-    /// Size the popover to its content, capped so it never exceeds a usable
-    /// screen height. The measurement view omits the ScrollView, whose flexible
-    /// height would otherwise report an arbitrary size.
-    private func updateContentSize() {
-        let measured = VStack(spacing: 0) {
-            PopoverHeader(viewModel: viewModel)
-            Divider()
-            PopoverBody(viewModel: viewModel)
-            Divider()
-            PopoverFooter(viewModel: viewModel, settings: viewModel.settings)
-        }
-        .frame(width: 392)
-        let host = NSHostingView(rootView: measured)
-        let fitting = host.fittingSize
-        let cap: CGFloat = 680
-        let height = min(cap, max(260, fitting.height))
-        if abs(popover.contentSize.height - height) > 1 {
-            popover.contentSize = NSSize(width: 392, height: height)
+    private func panel(maximumHeight: CGFloat) -> PanelView {
+        PanelView(viewModel: viewModel, maximumHeight: maximumHeight) { [weak self] in
+            self?.popover.performClose(nil)
         }
     }
 
@@ -297,9 +251,13 @@ final class StatusItemController: NSObject, NSPopoverDelegate, NSMenuDelegate {
 
     func popoverDidClose(_ notification: Notification) {
         removeOutsideClickMonitor()
-        viewModel.stopClock()
-        viewModel.isPinned = false
+        viewModel.panelClosed()
     }
+
+    /// Dragging the panel away from the menu bar keeps it open.
+    func popoverShouldDetach(_ popover: NSPopover) -> Bool { true }
+
+    func popoverDidDetach(_ popover: NSPopover) { viewModel.isPinned = true }
 
     /// `.transient` only auto-dismisses on outside clicks while the app is
     /// active. This accessory app never activates, so a global monitor catches
@@ -322,108 +280,93 @@ final class StatusItemController: NSObject, NSPopoverDelegate, NSMenuDelegate {
         outsideClickMonitor = nil
     }
 
+    // MARK: - Demonstration
+
+    /// Opens the panel, then the details of the first account, and reports
+    /// what the window server made of it. For `--demo` only.
+    func demonstrate(for seconds: Double) async {
+        func report(_ step: String) {
+            let window = popover.contentViewController?.view.window
+            let bar = statusItem?.button.map { "\(Int($0.frame.width))x\(Int($0.frame.height))" } ?? "none"
+            print("\(step): item \(bar), panel shown=\(popover.isShown) key=\(window?.isKeyWindow ?? false) "
+                + "content=\(popover.contentSize) window=\(window?.frame ?? .zero) accounts=\(viewModel.accounts.count)")
+        }
+        showPopover(nil)
+        viewModel.isPinned = true
+        try? await Task.sleep(for: .seconds(seconds / 3))
+        report("opened")
+        viewModel.expanded = viewModel.accounts.first?.id
+        try? await Task.sleep(for: .seconds(seconds / 3))
+        report("details")
+        // The tallest account with everything open, on a short screen.
+        panelHost?.rootView = panel(maximumHeight: 520)
+        viewModel.expanded = viewModel.accounts.max { $0.lanes.count < $1.lanes.count }?.id
+        viewModel.showsAllDetails = true
+        try? await Task.sleep(for: .seconds(seconds / 3))
+        report("all details, at most 520 high, still open=\(viewModel.showsAllDetails)")
+        viewModel.expanded = nil
+        try? await Task.sleep(for: .seconds(seconds / 3))
+        report("closed again")
+        // The panel has to take the keyboard without the app being active.
+        if let window = popover.contentViewController?.view.window,
+           let escape = NSEvent.keyEvent(
+               with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+               windowNumber: window.windowNumber, context: nil, characters: "\u{1b}",
+               charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53
+           ) {
+            NSApp.sendEvent(escape)
+        }
+        try? await Task.sleep(for: .seconds(0.6))
+        report("after Escape")
+        popover.performClose(nil)
+    }
+
     // MARK: - Context menu
 
     private func showContextMenu() {
         let menu = NSMenu()
-        menu.delegate = self
-
-        let open = NSMenuItem(title: "Open AI Quota Bar", action: #selector(contextOpen), keyEquivalent: "")
-        open.target = self
-        menu.addItem(open)
-
-        let refresh = NSMenuItem(title: "Refresh All Enabled", action: #selector(contextRefreshAll), keyEquivalent: "r")
-        refresh.target = self
-        menu.addItem(refresh)
-
-        menu.addItem(.separator())
-
-        let observatory = NSMenuItem(title: "Open Observatory", action: #selector(contextObservatory), keyEquivalent: "")
-        observatory.target = self
-        menu.addItem(observatory)
-
-        let settings = NSMenuItem(title: "Settings…", action: #selector(contextSettings), keyEquivalent: ",")
-        settings.target = self
-        menu.addItem(settings)
-
-        menu.addItem(.separator())
-
-        let claude1 = NSMenuItem(title: "Launch Claude 1", action: #selector(contextLaunchClaude1), keyEquivalent: "")
-        claude1.target = self
-        menu.addItem(claude1)
-        let claude2 = NSMenuItem(title: "Launch Claude 2", action: #selector(contextLaunchClaude2), keyEquivalent: "")
-        claude2.target = self
-        menu.addItem(claude2)
-        let claudeWork = NSMenuItem(title: "Launch Claude Work", action: #selector(contextLaunchClaudeWork), keyEquivalent: "")
-        claudeWork.target = self
-        menu.addItem(claudeWork)
-
-        menu.addItem(.separator())
-
-        let pin = NSMenuItem(
-            title: viewModel.isPinned ? "Unpin Popover" : "Pin Popover",
-            action: #selector(contextTogglePin),
-            keyEquivalent: ""
-        )
-        pin.target = self
-        menu.addItem(pin)
-
-        let quit = NSMenuItem(title: "Quit", action: #selector(contextQuit), keyEquivalent: "q")
-        quit.target = self
-        menu.addItem(quit)
-
-        contextMenu = menu
-        if let button = statusItem?.button {
-            menu.popUp(
-                positioning: nil,
-                at: NSPoint(x: 0, y: 0),
-                in: button
-            )
+        func add(_ title: String, _ key: String = "", _ run: @escaping @MainActor () -> Void) {
+            menu.addItem(ActionItem(title: title, key: key, run: run))
         }
-    }
-
-    @objc private func contextOpen() { showPopover(nil) }
-    @objc private func contextRefreshAll() { Task { await viewModel.refresh(manual: true) } }
-    @objc private func contextObservatory() {
-        NSWorkspace.shared.open(URL(string: "http://127.0.0.1:8000")!)
-    }
-    @objc private func contextSettings() {
-        SettingsWindowController.shared.show(viewModel: viewModel)
-    }
-    @objc private func contextLaunchClaude1() { launch(.primary) }
-    @objc private func contextLaunchClaude2() { launch(.secondary) }
-    @objc private func contextLaunchClaudeWork() { launch(.work) }
-    @objc private func contextTogglePin() { viewModel.isPinned.toggle() }
-    @objc private func contextQuit() { NSApp.terminate(nil) }
-
-    private func launch(_ profile: ClaudeLaunchProfile) {
-        if let error = ClaudeLauncher.launch(profile: profile, settings: viewModel.settings) {
-            let alert = NSAlert()
-            alert.messageText = "Could not launch \(profile.title)"
-            alert.informativeText = error
-            alert.alertStyle = .warning
-            alert.addButton(withTitle: "OK")
-            NSApp.activate(ignoringOtherApps: true)
-            alert.runModal()
+        add("Open") { [weak self] in self?.showPopover(nil) }
+        add("Read All Accounts Again", "r") { [weak self] in
+            guard let self else { return }
+            Task { await self.viewModel.refresh(manual: true) }
         }
-    }
-
-    // MARK: - Icon
-
-    static func iconImage() -> NSImage? {
-        let candidates = [
-            "gauge.with.dots.needle.50percent",
-            "gauge.medium",
-            "chart.bar",
-        ]
-        for name in candidates {
-            if let image = NSImage(
-                systemSymbolName: name,
-                accessibilityDescription: "AI Quotas"
-            ) {
-                return image
+        menu.addItem(.separator())
+        menu.addItem(.sectionHeader(title: "Open in Terminal"))
+        for profile in ClaudeLaunchProfile.allCases {
+            add(viewModel.settings.displayName(for: profile.providerID)) { [weak self] in
+                guard let self else { return }
+                ClaudeLauncher.launchOrExplain(profile, settings: self.viewModel.settings)
             }
         }
-        return nil
+        menu.addItem(.separator())
+        add("Settings…", ",") { [weak self] in
+            guard let self else { return }
+            SettingsWindowController.shared.show(viewModel: self.viewModel)
+        }
+        add("Quit AI Quota Bar", "q") { NSApp.terminate(nil) }
+
+        if let button = statusItem?.button {
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + 5), in: button)
+        }
     }
+}
+
+/// A menu item that runs a closure.
+@MainActor
+private final class ActionItem: NSMenuItem {
+    private let run: @MainActor () -> Void
+
+    init(title: String, key: String, run: @escaping @MainActor () -> Void) {
+        self.run = run
+        super.init(title: title, action: #selector(act), keyEquivalent: key)
+        target = self
+    }
+
+    @available(*, unavailable)
+    required init(coder: NSCoder) { fatalError("not used") }
+
+    @objc private func act() { run() }
 }

@@ -37,6 +37,17 @@ enum ClaudeLauncher {
         }
     }
 
+    /// Launches the profile and shows an alert when that is not possible.
+    static func launchOrExplain(_ profile: ClaudeLaunchProfile, settings: Settings) {
+        guard let problem = launch(profile: profile, settings: settings) else { return }
+        let alert = NSAlert()
+        alert.messageText = "Could not open \(settings.displayName(for: profile.providerID))"
+        alert.informativeText = problem
+        alert.alertStyle = .warning
+        NSApp.activate(ignoringOtherApps: true)
+        alert.runModal()
+    }
+
     private static func openTerminal(file: URL, choice: TerminalChoice) {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true

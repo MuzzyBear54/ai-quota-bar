@@ -4,7 +4,7 @@ set -euo pipefail
 # Install AIQuotaBar to ~/Applications/AIQuotaBar.app.
 #
 # No sudo is used. The app is ad-hoc signed and then opened. Launch-at-login is
-# intentionally NOT auto-enabled; enable it from the app's gear menu if desired.
+# intentionally NOT auto-enabled; enable it in the app's Settings if desired.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
@@ -48,9 +48,9 @@ echo ""
 echo "Installed: $DEST"
 echo ""
 echo "Next steps:"
-echo "  1. Click the AI Quotas icon in the menu bar to open the popover."
-echo "  2. To launch at login, open the gear menu in the popover and enable"
-echo "     \"Launch at Login\"."
+echo "  1. Click the meter in the menu bar to open the panel."
+echo "  2. To launch at login, open Settings (command-comma in the panel) and"
+echo "     enable \"Open at login\"."
 echo ""
-echo "Note: launch-at-login is NOT enabled automatically. Use the app's gear menu"
+echo "Note: launch-at-login is NOT enabled automatically. Use the app's Settings"
 echo "or Scripts/launch-agent.sh enable to set it up."

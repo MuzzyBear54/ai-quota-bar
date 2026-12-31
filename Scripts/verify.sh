@@ -39,6 +39,8 @@ if Scripts/make_app_bundle.sh >"$TMP/build.log" 2>&1; then
 else
   bad "bundle build (see $TMP/build.log)"
   tail -30 "$TMP/build.log" || true
+  echo "stopped: without a new bundle the other checks would test an old one"
+  exit 1
 fi
 
 APP="$ROOT/dist/AIQuotaBar.app"

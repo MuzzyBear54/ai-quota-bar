@@ -9,8 +9,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     override init() {
         self.viewModel = QuotaViewModel(
-            aggregator: QuotaAggregator(paths: .live),
-            settings: .main
+            aggregator: QuotaAggregator(paths: .live, adoptsSharedReadings: true),
+            settings: .main,
+            trendReader: UsageTrends(paths: .live)
         )
         super.init()
     }

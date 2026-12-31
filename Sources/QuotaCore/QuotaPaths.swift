@@ -39,6 +39,9 @@ public struct QuotaPaths: Sendable {
     /// `~/Library/Application Support/AIQuotaBar/history`
     /// Normalized Claude usage time series (one JSONL file per profile).
     public var claudeHistoryDirectory: URL
+    /// `~/Library/Application Support/AIQuotaBar/trends`
+    /// The same time series for the other subscriptions (one file per provider).
+    public var trendsDirectory: URL
     /// `~/Library/Application Support/AIQuotaBar/statusline`
     /// Sanitized snapshots written by each profile's Claude Code status line.
     public var claudeStatusLineDirectory: URL
@@ -81,6 +84,7 @@ public struct QuotaPaths: Sendable {
         self.claudeWorkProbeWorkspace = supportDirectory
             .appendingPathComponent("claude-probe-work", isDirectory: true)
         self.claudeHistoryDirectory = supportDirectory.appendingPathComponent("history", isDirectory: true)
+        self.trendsDirectory = supportDirectory.appendingPathComponent("trends", isDirectory: true)
         self.claudeStatusLineDirectory = claudeStatusLineDirectory
             ?? supportDirectory.appendingPathComponent("statusline", isDirectory: true)
     }

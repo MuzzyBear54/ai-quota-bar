@@ -7,22 +7,42 @@ import QuotaCore
 /// auto-refresh timer.
 @MainActor
 final class QuotaViewModel: ObservableObject {
-    /// Snapshots presented in the popover, in the user's provider order.
-    @Published var snapshots: [ProviderSnapshot] = []
+    /// The latest snapshot of every enabled provider.
+    @Published var snapshots: [ProviderSnapshot] = [] { didSet { rebuild() } }
+    /// What the panel shows, derived from the snapshots, the preferences, the
+    /// recorded readings and the clock.
+    @Published private(set) var accounts: [PanelAccount] = []
+    /// Recorded readings, for the charts and the pace.
+    @Published private(set) var trends: [ProviderID: UsageTrends.Windows] = [:]
+    /// The account whose details are open. One at a time keeps the panel small.
+    @Published var expanded: ProviderID? { didSet { if expanded != oldValue { showsAllDetails = false } } }
+    /// Kept here and not in the view: the panel changes to its scrolling
+    /// version, a new view, when the details outgrow the screen.
+    @Published var showsAllDetails = false
     @Published var lastRefresh: Date?
     @Published private(set) var isRefreshing = false
     @Published private(set) var refreshingProviders: Set<ProviderID> = []
-    @Published private(set) var now = Date()
+    @Published private(set) var now = Date() { didSet { rebuild() } }
     /// Session-only pin state for the popover.
     @Published var isPinned = false
 
+    /// Claude readings older than this are read again when the panel opens.
+    static let panelReadingAge: TimeInterval = 180
+    /// Providers publish a new window some seconds after the reset.
+    static let boundaryDelay: TimeInterval = 10
+
     private let aggregator: QuotaAggregator
+    private let trendReader: UsageTrends?
     let settings: Settings
     private var lastAttempt: Date?
     private var refreshGeneration = 0
 
     private var timer: Timer?
     private var clockTimer: Timer?
+    private var boundaryTimer: Timer?
+    /// The reset that `boundaryTimer` waits for.
+    private var boundary: Date?
+    private var lastPanelRequest: Date?
     private var autoRefreshSubscription: AnyCancellable?
     private var prefsSubscription: AnyCancellable?
     private var sleepObserver: NSObjectProtocol?
@@ -35,9 +55,11 @@ final class QuotaViewModel: ObservableObject {
     init(
         aggregator: QuotaAggregator,
         settings: Settings? = nil,
+        trendReader: UsageTrends? = nil,
         snapshots: [ProviderSnapshot] = []
     ) {
         self.aggregator = aggregator
+        self.trendReader = trendReader
         self.settings = settings ?? .main
         self.lastEnabledProviders = (settings ?? .main).prefs.providers.enabled
         self.snapshots = snapshots
@@ -53,11 +75,13 @@ final class QuotaViewModel: ObservableObject {
             MainActor.assumeIsolated { self?.scheduleTimer() }
         }
         scheduleTimer()
+        rebuild()
     }
 
     deinit {
         timer?.invalidate()
         clockTimer?.invalidate()
+        boundaryTimer?.invalidate()
         autoRefreshSubscription?.cancel()
         prefsSubscription?.cancel()
         if let sleepObserver {
@@ -73,14 +97,28 @@ final class QuotaViewModel: ObservableObject {
 
     // MARK: - Derived state
 
-    /// Snapshots in the user's order, enabled only.
-    var orderedSnapshots: [ProviderSnapshot] {
-        let enabled = settings.prefs.providers.enabled
-        let byID = Dictionary(snapshots.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return settings.prefs.providers.sanitizedOrder.compactMap { id in
-            guard enabled.contains(id) else { return nil }
-            return byID[id]
-        }
+    private func rebuild() {
+        let updated = PanelModel.accounts(
+            snapshots: snapshots,
+            preferences: settings.prefs.providers,
+            trends: trends,
+            now: now
+        )
+        if updated != accounts { accounts = updated }
+    }
+
+    /// Reads the recorded history off the main actor. Unchanged files are not
+    /// parsed again.
+    private func loadTrends() async {
+        guard let trendReader else { return }
+        let ids = settings.prefs.providers.enabledInOrder
+        let at = Date()
+        let loaded = await Task.detached(priority: .utility) {
+            Dictionary(uniqueKeysWithValues: ids.map { ($0, trendReader.windows(for: $0, now: at)) })
+        }.value
+        guard loaded != trends else { return }
+        trends = loaded
+        rebuild()
     }
 
     var nextReset: NextResetSummary? {
@@ -127,6 +165,7 @@ final class QuotaViewModel: ObservableObject {
 
         snapshots = result.snapshots
         let completedAt = Date()
+        now = completedAt
         if SnapshotFreshness.hasFreshMeasuredWindow(result.snapshots, now: completedAt) {
             lastRefresh = completedAt
         }
@@ -136,6 +175,17 @@ final class QuotaViewModel: ObservableObject {
             settings: settings,
             now: completedAt
         )
+        scheduleBoundaryRefresh()
+        await loadTrends()
+    }
+
+    func isRefreshing(_ account: PanelAccount) -> Bool {
+        !refreshingProviders.isDisjoint(with: account.providers)
+    }
+
+    /// Read one account again, both pools of Google AI Pro included.
+    func refresh(_ account: PanelAccount) async {
+        for id in account.providers { await refresh(providerID: id) }
     }
 
     /// Refresh exactly one provider. Other providers keep their last reading.
@@ -160,6 +210,9 @@ final class QuotaViewModel: ObservableObject {
             settings: settings,
             now: Date()
         )
+        now = Date()
+        scheduleBoundaryRefresh()
+        await loadTrends()
     }
 
     /// A single-provider refresh that fails keeps the last measured windows
@@ -186,7 +239,8 @@ final class QuotaViewModel: ObservableObject {
                 diagnostic: snapshot.diagnostic,
                 provenance: .cached,
                 sourceSummary: old.sourceSummary,
-                details: old.details
+                details: old.details,
+                loginExpiresAt: old.loginExpiresAt
             )
             apply(merged)
         } else {
@@ -211,11 +265,24 @@ final class QuotaViewModel: ObservableObject {
         settings.launchAtLogin = LaunchAtLogin.isEnabled()
     }
 
-    func maybeRefreshIfStale() {
-        if let last = lastRefresh, Date().timeIntervalSince(last) <= 60 {
-            return
-        }
+    /// The owner looks at the numbers: bring them up to date. Files are read
+    /// again after a minute, the Claude command only for readings older than
+    /// `panelReadingAge`, also if a scheduled refresh has just been.
+    func panelOpened() {
+        startClock()
+        syncLaunchAtLogin()
+        let at = Date()
+        func isRecent(_ date: Date?, _ age: TimeInterval) -> Bool { date.map { at.timeIntervalSince($0) <= age } ?? false }
+        if isRecent(lastRefresh, 60), isRecent(lastPanelRequest, Self.panelReadingAge) { return }
+        lastPanelRequest = at
+        aggregator.requestReadings(noOlderThan: Self.panelReadingAge)
         Task { await refresh() }
+    }
+
+    func panelClosed() {
+        stopClock()
+        isPinned = false
+        expanded = nil
     }
 
     // MARK: - Popover clock
@@ -243,7 +310,8 @@ final class QuotaViewModel: ObservableObject {
     static func preview(
         snapshots: [ProviderSnapshot],
         now: Date,
-        preferences: AppPreferences? = nil
+        preferences: AppPreferences? = nil,
+        trends: [ProviderID: UsageTrends.Windows] = [:]
     ) -> QuotaViewModel {
         let suite = UserDefaults(suiteName: "io.github.muzzybear54.aiquotabar.preview") ?? .standard
         let previewPrefs = preferences ?? AppPreferences(
@@ -259,6 +327,7 @@ final class QuotaViewModel: ObservableObject {
             snapshots: snapshots
         )
         vm.lastRefresh = now
+        vm.trends = trends
         vm.now = now
         return vm
     }
@@ -279,6 +348,36 @@ final class QuotaViewModel: ObservableObject {
         timer = t
     }
 
+    /// Refresh once when the next window begins again, instead of showing an
+    /// ended one until the next regular tick. Off when auto-refresh is off.
+    private func scheduleBoundaryRefresh() {
+        let isOn = settings.effectiveRefreshInterval > 0
+        // A refresh that began before a reset may end after it, with the old
+        // window. The timer for that reset then still has its work to do.
+        if isOn, let boundary, boundary <= Date(), boundaryTimer != nil { return }
+        boundaryTimer?.invalidate()
+        boundaryTimer = nil
+        boundary = nil
+        guard isOn,
+              let next = ResetSummary.nextBoundary(
+                  snapshots: snapshots,
+                  preferences: settings.prefs.providers,
+                  now: Date()
+              ) else { return }
+        let timer = Timer(fire: next.addingTimeInterval(Self.boundaryDelay), interval: 0, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.boundaryTimer = nil
+                self.boundary = nil
+                Task { await self.refresh() }
+            }
+        }
+        timer.tolerance = 5
+        RunLoop.main.add(timer, forMode: .common)
+        boundaryTimer = timer
+        boundary = next
+    }
+
     private func pauseTimer() {
         timer?.invalidate()
         timer = nil
@@ -296,7 +395,10 @@ final class QuotaViewModel: ObservableObject {
             .sink { [weak self] _ in
                 // @Published emits in willSet; defer so scheduleTimer reads the
                 // new value rather than the previous interval.
-                Task { @MainActor [weak self] in self?.scheduleTimer() }
+                Task { @MainActor [weak self] in
+                    self?.scheduleTimer()
+                    self?.scheduleBoundaryRefresh()
+                }
             }
     }
 
@@ -307,10 +409,14 @@ final class QuotaViewModel: ObservableObject {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     self.scheduleTimer()
+                    self.scheduleBoundaryRefresh()
+                    self.rebuild()
                     let enabled = self.settings.prefs.providers.enabled
                     let newlyEnabled = enabled.subtracting(self.lastEnabledProviders)
                     self.lastEnabledProviders = enabled
-                    self.snapshots.removeAll { !enabled.contains($0.id) }
+                    if self.snapshots.contains(where: { !enabled.contains($0.id) }) {
+                        self.snapshots.removeAll { !enabled.contains($0.id) }
+                    }
                     for id in newlyEnabled {
                         await self.refresh(providerID: id)
                     }

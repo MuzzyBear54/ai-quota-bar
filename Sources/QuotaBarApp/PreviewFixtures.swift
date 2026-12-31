@@ -35,6 +35,33 @@ enum PreviewFixture {
         return base + [work]
     }
 
+    /// Invented readings that lead to the fixture's present values: a day is
+    /// used, a night is not.
+    static func trends(for snapshots: [ProviderSnapshot], now: Date) -> [ProviderID: UsageTrends.Windows] {
+        var result: [ProviderID: UsageTrends.Windows] = [:]
+        for snapshot in snapshots {
+            for window in snapshot.windows {
+                guard let left = window.remainingFraction, let reset = window.resetsAt,
+                      let duration = window.windowDuration, !UsagePace.isUnstarted(window) else { continue }
+                let start = reset.addingTimeInterval(-duration), gone = now.timeIntervalSince(start)
+                guard gone > 0 else { continue }
+                let steps = 40
+                let weights = (0..<steps).map { step -> Double in
+                    let hour = Double(step) / Double(steps) * gone / 3600
+                    return duration > 86_400 ? max(0, sin(hour / 24 * 2 * .pi)) : 0.4 + abs(sin(Double(step)))
+                }
+                let total = max(weights.reduce(0, +), 0.001)
+                var used = 0.0
+                result[snapshot.id, default: [:]][window.id] = weights.enumerated().map { step, weight in
+                    used += weight / total * (1 - left)
+                    return UsageSample(at: start.addingTimeInterval(gone * Double(step + 1) / Double(steps + 1)),
+                                       remaining: 1 - used, resetsAt: reset)
+                }
+            }
+        }
+        return result
+    }
+
     private static func makeClaudeWork(now: Date, low: Bool) -> ProviderSnapshot {
         ProviderSnapshot(
             id: .claudeWork,

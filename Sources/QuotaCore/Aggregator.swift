@@ -21,6 +21,8 @@ public final class QuotaAggregator: Sendable {
     /// the injectable test/preview initializer.
     public let antigravityGeminiProvider: AntigravityPoolProvider?
     public let antigravityClaudeProvider: AntigravityPoolProvider?
+    /// Time series of the subscriptions other than Claude; `nil` for tests.
+    private let trendRecorder: ClaudeUsageHistory?
     /// Maximum wall-clock time a single provider may consume. A provider that
     /// does not return in time yields a timeout snapshot instead of holding the
     /// whole refresh. Default 12 s: Codex already enforces its own 10 s limit,
@@ -32,7 +34,8 @@ public final class QuotaAggregator: Sendable {
         codex: (any CodexRateLimitSource)? = nil,
         claude: (any ClaudeLiveSource)? = nil,
         claudeCircuitBreaker: ClaudeLiveCircuitBreaker = .shared,
-        providerTimeout: TimeInterval = 12
+        providerTimeout: TimeInterval = 12,
+        adoptsSharedReadings: Bool = false
     ) {
         self.paths = paths
         self.providerTimeout = providerTimeout
@@ -81,6 +84,14 @@ public final class QuotaAggregator: Sendable {
         // injected `claude` source is a test double, never a real login.
         let isProduction = claude == nil
         let history = isProduction ? ClaudeUsageHistory(directory: paths.claudeHistoryDirectory) : nil
+        self.trendRecorder = isProduction && codex == nil
+            ? ClaudeUsageHistory(
+                directory: paths.trendsDirectory,
+                filePrefix: "",
+                provenances: [.live, .controllerTelemetry],
+                skipsUnstarted: true
+            )
+            : nil
         let claudeLive = ClaudeLiveProvider(
             id: .claudePro,
             profile: primaryProfile,
@@ -90,7 +101,8 @@ public final class QuotaAggregator: Sendable {
             circuitBreaker: claudeCircuitBreaker,
             probeWorkspaceURL: paths.claudeProbeWorkspace,
             accountMetadataURL: isProduction ? primaryProfile.configFileURL : nil,
-            usageHistory: history
+            usageHistory: history,
+            adoptsSharedReadings: adoptsSharedReadings
         )
         // A separate gate and breaker: a contract violation or failure in one
         // account must not disable or delay the other.
@@ -103,7 +115,8 @@ public final class QuotaAggregator: Sendable {
             circuitBreaker: ClaudeLiveCircuitBreaker(),
             probeWorkspaceURL: paths.claudeSecondaryProbeWorkspace,
             accountMetadataURL: isProduction ? secondaryProfile.configFileURL : nil,
-            usageHistory: history
+            usageHistory: history,
+            adoptsSharedReadings: adoptsSharedReadings
         )
         // Claude Work: its own gate, breaker, cache, workspace and status line;
         // never the OpenCode controller.
@@ -116,7 +129,8 @@ public final class QuotaAggregator: Sendable {
             circuitBreaker: ClaudeLiveCircuitBreaker(),
             probeWorkspaceURL: paths.claudeWorkProbeWorkspace,
             accountMetadataURL: isProduction ? workProfile.configFileURL : nil,
-            usageHistory: history
+            usageHistory: history,
+            adoptsSharedReadings: adoptsSharedReadings
         )
         self.claudeProvider = claudeLive
         self.claudeSecondaryProvider = claudeSecondary
@@ -143,6 +157,7 @@ public final class QuotaAggregator: Sendable {
         self.paths = paths
         self.providers = providers
         self.providerTimeout = providerTimeout
+        self.trendRecorder = nil
         self.claudeProvider = nil
         self.claudeSecondaryProvider = nil
         self.claudeWorkProvider = nil
@@ -202,6 +217,7 @@ public final class QuotaAggregator: Sendable {
             }
             for await snapshot in group {
                 byID[snapshot.id] = snapshot
+                recordTrend(snapshot, now: now)
                 onSnapshot(snapshot)
             }
         }
@@ -236,7 +252,23 @@ public final class QuotaAggregator: Sendable {
             return nil
         }
         if manual { requestForce(for: providerID) }
-        return await raceSnapshot(provider: provider, now: now)
+        let snapshot = await raceSnapshot(provider: provider, now: now)
+        recordTrend(snapshot, now: now)
+        return snapshot
+    }
+
+    /// Ask for Claude readings that are at most `age` old with the next
+    /// refresh. For the moment the owner looks at the numbers.
+    public func requestReadings(noOlderThan age: TimeInterval) {
+        for provider in [claudeProvider, claudeSecondaryProvider, claudeWorkProvider] {
+            provider?.requestProbe(ifOlderThan: age)
+        }
+    }
+
+    /// Claude providers record their own history.
+    private func recordTrend(_ snapshot: ProviderSnapshot, now: Date) {
+        guard !snapshot.id.isClaude else { return }
+        trendRecorder?.record(snapshot, profileKey: snapshot.id.rawValue, metadata: nil, now: now)
     }
 
     private func requestForce(for id: ProviderID?) {

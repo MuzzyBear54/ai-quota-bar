@@ -289,6 +289,9 @@ public struct ProviderSnapshot: Identifiable, Codable, Sendable, Equatable {
     public let sourceSummary: String?
     /// Extra label/value rows for expandable details.
     public let details: [DetailRow]
+    /// When the CLI's own login ends, as the CLI reports it. A date only; no
+    /// credential is read.
+    public let loginExpiresAt: Date?
 
     public init(
         id: ProviderID,
@@ -305,7 +308,8 @@ public struct ProviderSnapshot: Identifiable, Codable, Sendable, Equatable {
         diagnostic: String? = nil,
         provenance: DataProvenance = .none,
         sourceSummary: String? = nil,
-        details: [DetailRow] = []
+        details: [DetailRow] = [],
+        loginExpiresAt: Date? = nil
     ) {
         self.id = id
         self.title = title ?? id.displayName
@@ -322,12 +326,13 @@ public struct ProviderSnapshot: Identifiable, Codable, Sendable, Equatable {
         self.provenance = provenance
         self.sourceSummary = sourceSummary
         self.details = details
+        self.loginExpiresAt = loginExpiresAt
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, title, subtitle, health, statusText, windows, money, observedAt
         case note, controllerNote, controllerBadge, diagnostic, provenance
-        case sourceSummary, details
+        case sourceSummary, details, loginExpiresAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -347,6 +352,7 @@ public struct ProviderSnapshot: Identifiable, Codable, Sendable, Equatable {
         provenance = try container.decodeIfPresent(DataProvenance.self, forKey: .provenance) ?? .none
         sourceSummary = try container.decodeIfPresent(String.self, forKey: .sourceSummary)
         details = try container.decodeIfPresent([DetailRow].self, forKey: .details) ?? []
+        loginExpiresAt = try container.decodeIfPresent(Date.self, forKey: .loginExpiresAt)
     }
 
     public var hasMeasuredQuota: Bool {

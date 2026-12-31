@@ -1,154 +1,161 @@
 import AppKit
-import SwiftUI
 import QuotaCore
+import SwiftUI
 
-/// Shared visual vocabulary for the v1.1 popover: adaptive colors, card
-/// surfaces, the thin accent capsule bar, and the per-window tone model.
+/// Visual vocabulary of the panel. Bars are neutral ink; amber and red appear
+/// only where a window runs low, so colour always means "look here".
 enum DS {
-    /// Build an adaptive color from explicit light/dark NSColors.
-    static func adaptive(light: NSColor, dark: NSColor) -> Color {
-        Color(nsColor: NSColor(name: nil, dynamicProvider: { appearance in
-            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            return isDark ? dark : light
-        }))
+    static let width: CGFloat = 372
+    static let inset: CGFloat = 10
+    static let rowInset: CGFloat = 8
+    static let cell: CGFloat = 88
+    static let columnGap: CGFloat = 16
+
+    static func adaptive(light: UInt32, dark: UInt32) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            NSColor(hex: appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light)
+        })
     }
 
-    // MARK: Semantic status colors (AA 4.5:1 in light and dark)
+    static let ink = Color.primary.opacity(0.82)
+    static let quiet = Color.primary.opacity(0.32)
+    static let track = Color.primary.opacity(0.11)
+    static let hover = Color.primary.opacity(0.055)
 
-    /// Healthy (>= 25% remaining): emerald.
-    static let healthy = adaptive(light: NSColor(hex: 0x1E8E5A), dark: NSColor(hex: 0x34D399))
-    /// Idle/inactive sessions: muted desaturated teal.
-    static let healthyMuted = adaptive(light: NSColor(hex: 0x7FAE9C), dark: NSColor(hex: 0x6FA98F))
-    /// Low (10–24%): amber.
-    static let lowAmber = adaptive(light: NSColor(hex: 0xB45309), dark: NSColor(hex: 0xFBBF24))
-    /// Critical (< 10%): red.
-    static let criticalRed = adaptive(light: NSColor(hex: 0xC81E1E), dark: NSColor(hex: 0xF87171))
-    /// Ledger (Gemini API / controller ledger): indigo.
-    static let ledgerIndigo = adaptive(light: NSColor(hex: 0x4F46E5), dark: NSColor(hex: 0x818CF8))
+    /// Text and marks, at least 4.5:1 on the popover in both appearances.
+    static let low = adaptive(light: 0xB45309, dark: 0xFBBF24)
+    static let critical = adaptive(light: 0xC81E1E, dark: 0xF87171)
 
-    // MARK: Stylized provider tints
-
-    static let openAITint = adaptive(light: NSColor(hex: 0x0F9D6E), dark: NSColor(hex: 0x34D399))
-    static let claudeTint = adaptive(light: NSColor(hex: 0xC05E3A), dark: NSColor(hex: 0xE08B6A))
-    /// Second Claude profile: teal, distinct from the Google blue, with the
-    /// "Claude 2" text label carrying the identity without relying on colour.
-    static let claudeSecondaryTint = adaptive(light: NSColor(hex: 0x0E7490), dark: NSColor(hex: 0x22D3EE))
-    static let googleTint = adaptive(light: NSColor(hex: 0x2E6DE0), dark: NSColor(hex: 0x6A9DF0))
-    static let geminiTint = adaptive(light: NSColor(hex: 0x4F46E5), dark: NSColor(hex: 0x818CF8))
-    static let deepSeekTint = adaptive(light: NSColor(hex: 0x6B7280), dark: NSColor(hex: 0x9CA3AF))
-
-    // MARK: Surfaces
-
-    /// Card background: controlBackground (light) / white 6% (dark).
-    static let cardFill = adaptive(
-        light: NSColor.controlBackgroundColor,
-        dark: NSColor.white.withAlphaComponent(0.06)
-    )
-    /// Card hairline stroke.
-    static let cardStroke = adaptive(
-        light: NSColor.labelColor.withAlphaComponent(0.09),
-        dark: NSColor.labelColor.withAlphaComponent(0.14)
-    )
-    /// Tile well fill (primary 3.5% light / 5% dark).
-    static let tileFill = adaptive(
-        light: NSColor.labelColor.withAlphaComponent(0.035),
-        dark: NSColor.labelColor.withAlphaComponent(0.05)
-    )
-    /// Tile well stroke.
-    static let tileStroke = adaptive(
-        light: NSColor.labelColor.withAlphaComponent(0.06),
-        dark: NSColor.labelColor.withAlphaComponent(0.12)
-    )
-
-    // MARK: Helpers
-
-    static func providerTint(_ provider: ProviderID) -> Color {
+    static func tint(_ provider: ProviderID) -> Color {
         switch provider {
-        case .openAI: return openAITint
-        case .claudePro, .claudeProSecondary, .claudeWork: return claudeTint
-        case .antigravityGemini, .antigravityClaude: return googleTint
-        case .geminiAPI: return geminiTint
-        case .deepSeek: return deepSeekTint
+        case .claudePro, .claudeProSecondary, .claudeWork: return adaptive(light: 0xC05E3A, dark: 0xE08B6A)
+        case .openAI: return adaptive(light: 0x0F8A62, dark: 0x4CC9A0)
+        case .antigravityGemini, .antigravityClaude: return adaptive(light: 0x2E6DE0, dark: 0x7AA9F7)
+        case .geminiAPI: return adaptive(light: 0x4F46E5, dark: 0x9BA2F9)
+        case .deepSeek: return adaptive(light: 0x6B7280, dark: 0x9CA3AF)
         }
     }
-}
 
-extension View {
-    /// Apply the card surface (background + hairline stroke + radius).
-    func cardSurface() -> some View {
-        background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(DS.cardFill)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(DS.cardStroke, lineWidth: 0.5)
-                )
-        )
-    }
+    static let number = Font.system(size: 14, weight: .semibold).monospacedDigit()
+    static let title = Font.system(size: 13, weight: .semibold)
+    static let small = Font.system(size: 10.5).monospacedDigit()
+    static let smallStrong = Font.system(size: 10.5, weight: .medium).monospacedDigit()
 }
 
 extension NSColor {
     convenience init(hex: UInt32) {
         self.init(
-            calibratedRed: CGFloat((hex >> 16) & 0xFF) / 255.0,
-            green: CGFloat((hex >> 8) & 0xFF) / 255.0,
-            blue: CGFloat(hex & 0xFF) / 255.0,
-            alpha: 1.0
+            srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
+            green: CGFloat((hex >> 8) & 0xFF) / 255,
+            blue: CGFloat(hex & 0xFF) / 255,
+            alpha: 1
         )
     }
 }
 
-/// How one quota tile reads. Both color and symbol/word are used; color is
-/// never the only cue.
-enum TileTone {
-    case healthy
-    case low
-    case critical
-    case exhausted
-    case idle       // inactive / unstarted session
-    case stale      // measured but older than the freshness threshold
-    case unknown     // no measurement
-}
+/// How one window reads.
+enum WindowState: Equatable {
+    case normal, low, critical, usedUp
+    /// Full and not started by a message yet.
+    case ready
+    /// Measured, but too long ago to rely on.
+    case old
+    case unknown
 
-extension DS {
-    static func toneColor(_ tone: TileTone) -> Color {
-        switch tone {
-        case .healthy: return healthy
-        case .low: return lowAmber
-        case .critical, .exhausted: return criticalRed
-        case .idle: return healthy
-        case .stale: return Color.primary.opacity(0.35)
-        case .unknown: return Color.primary.opacity(0.35)
+    init(_ window: QuotaWindow?, isCurrent: Bool, thresholds: QuotaThresholds) {
+        guard let window, window.availability != .unknown, let left = window.remainingFraction else {
+            self = .unknown
+            return
+        }
+        guard isCurrent else { self = .old; return }
+        if UsagePace.isUnstarted(window) { self = .ready; return }
+        switch thresholds.severity(remaining: left) {
+        case .exhausted: self = .usedUp
+        case .critical: self = .critical
+        case .low: self = .low
+        default: self = .normal
+        }
+    }
+
+    var fill: Color {
+        switch self {
+        case .normal: return DS.ink
+        case .low: return DS.low
+        case .critical, .usedUp: return DS.critical
+        case .ready, .old, .unknown: return DS.quiet
+        }
+    }
+
+    var text: Color {
+        switch self {
+        case .critical, .usedUp: return DS.critical
+        case .low: return DS.low
+        case .old, .unknown: return .secondary
+        case .normal, .ready: return .primary
         }
     }
 }
 
-/// Thin accent capsule used for quota bars. `overrideColor` lets the Gemini
-/// ledger bar use indigo instead of the health-tone palette.
-struct CapsuleBar: View {
-    let fraction: Double?
-    let tone: TileTone
-    var overrideColor: Color? = nil
+/// What is left, with a mark where an even use of the window would be now.
+/// The fill ending before the mark means: used faster than the time passes.
+struct QuotaBar: View {
+    let left: Double?
+    let state: WindowState
+    var even: Double?
+
+    static let thickness: CGFloat = 4
+    static let height: CGFloat = 9
 
     var body: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(Color.primary.opacity(0.10))
-                if let fraction, tone != .unknown {
-                    let width = max(4, geo.size.width * CGFloat(min(1, max(0, fraction))))
-                    Capsule()
-                        .fill(fillColor)
-                        .frame(width: width)
+        Canvas { context, size in
+            let y = (size.height - Self.thickness) / 2
+            func bar(_ width: CGFloat) -> Path {
+                Path(roundedRect: CGRect(x: 0, y: y, width: width, height: Self.thickness),
+                     cornerRadius: Self.thickness / 2)
+            }
+            context.drawLayer { layer in
+                layer.fill(bar(size.width), with: .color(DS.track))
+                if let left, left > 0.0001 {
+                    layer.fill(bar(max(Self.thickness, size.width * left)), with: .color(state.fill))
+                }
+                if let even {
+                    layer.blendMode = .clear
+                    layer.fill(Path(mark(even, in: size).insetBy(dx: -1.5, dy: 0)), with: .color(.black))
                 }
             }
+            if let even {
+                context.fill(Path(roundedRect: mark(even, in: size), cornerRadius: 0.75), with: .color(.primary.opacity(0.5)))
+            }
         }
-        .frame(height: 4)
+        .frame(height: Self.height)
+        .accessibilityHidden(true)
     }
 
-    private var fillColor: Color {
-        if let overrideColor { return overrideColor }
-        if tone == .stale { return Color.primary.opacity(0.22) }
-        return DS.toneColor(tone)
+    private func mark(_ even: Double, in size: CGSize) -> CGRect {
+        CGRect(x: min(size.width - 1.5, max(0, size.width * even - 0.75)), y: 0, width: 1.5, height: size.height)
+    }
+}
+
+/// Borderless icon button of the footer and the details.
+struct IconButton: View {
+    let symbol: String
+    let label: String
+    var isOn = false
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(isOn ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+                .frame(width: 26, height: 24)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(hovering ? DS.hover : .clear))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(label)
+        .accessibilityLabel(label)
     }
 }

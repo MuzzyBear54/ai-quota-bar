@@ -7,12 +7,13 @@ import QuotaCore
 ///
 /// CLI flags are handled *before* any UI is created:
 /// - `--probe` prints the refresh result as ISO-8601 JSON and exits.
-/// - `--render-preview <path> [--appearance light|dark] [--fixture live|stale|unavailable]`
-///   renders the popover to a PNG at 2x and exits.
-/// - `--render-usage-summary <path> [--appearance light|dark]` renders the
-///   usage-summary window to a PNG and exits.
-/// - `--render-ag-details <path> [--appearance light|dark]` renders the
-///   expanded Google AI Pro details panel to a PNG and exits.
+/// - `--render-preview <path> [--appearance light|dark] [--fixture live|low|stale|...|real]
+///   [--expand <provider id> [--all-details]] [--include-disabled] [--long-names] [--max-height <pt>]`
+///   renders the panel to a PNG at 2x and exits. `real` reads this Mac's accounts.
+/// - `--render-settings <path> [--settings-tab 0...4]`, `--render-meter <path>` and
+///   `--render-usage-summary <path>` do the same for the other views.
+/// - `--demo [seconds]` shows the real menu-bar item and panel beside a running
+///   copy, stores nothing, reports the panel's geometry and exits.
 /// - Otherwise the normal menu-bar app is launched.
 @main
 enum AppMain {
@@ -38,9 +39,10 @@ enum AppMain {
                 appearance: appearance,
                 fixture: fixture,
                 includeDisabled: args.contains("--include-disabled"),
-                compact: args.contains("--compact"),
                 longNames: args.contains("--long-names"),
-                collapsedAll: args.contains("--collapsed-all")
+                expanded: value(after: "--expand", in: args).flatMap(ProviderID.init(rawValue:)),
+                showsAllDetails: args.contains("--all-details"),
+                maximumHeight: value(after: "--max-height", in: args).flatMap(Double.init)
             )
         } else if let index = args.firstIndex(of: "--render-settings"), index + 1 < args.count {
             runRenderSettings(
@@ -53,11 +55,14 @@ enum AppMain {
                 to: args[index + 1],
                 appearance: value(after: "--appearance", in: args) ?? "light"
             )
-        } else if let index = args.firstIndex(of: "--render-ag-details"), index + 1 < args.count {
-            runRenderAntigravityDetails(
-                to: args[index + 1],
-                appearance: value(after: "--appearance", in: args) ?? "light"
-            )
+        } else if let index = args.firstIndex(of: "--render-meter"), index + 1 < args.count {
+            runRenderMeter(to: args[index + 1], appearance: value(after: "--appearance", in: args) ?? "light")
+        } else if args.contains("--demo") {
+            runDemo(seconds: value(after: "--demo", in: args).flatMap(Double.init) ?? 6)
+        } else if let unknown = args.first(where: { $0.hasPrefix("--") }) {
+            // A mistyped or former option must not start a second app.
+            fputs("unknown option \(unknown)\n", stderr)
+            exit(64)
         } else {
             runApp()
         }
@@ -295,85 +300,132 @@ enum AppMain {
         to path: String,
         appearance: String,
         fixture: String,
-        includeDisabled: Bool = false,
-        compact: Bool = false,
-        longNames: Bool = false,
-        collapsedAll: Bool = false
+        includeDisabled: Bool,
+        longNames: Bool,
+        expanded: ProviderID?,
+        showsAllDetails: Bool,
+        maximumHeight: Double?
     ) -> Never {
-        var exitCode: Int32 = 0
-
-        // SwiftUI/AppKit rendering must run on the main actor; the CLI entry
-        // always executes on the main thread.
-        MainActor.assumeIsolated {
-            let variant = PreviewFixture.Variant(rawValue: fixture) ?? .live
-            let now = Date()
-            let snapshots = PreviewFixture.snapshots(variant: variant, now: now)
-            let previewAppearance: PreviewAppearance = (appearance == "dark") ? .dark : .light
-            var preferences = AppPreferences()
+        let now = Date()
+        let isReal = fixture == "real"
+        let snapshots = isReal
+            ? readRealAccounts()
+            : PreviewFixture.snapshots(variant: PreviewFixture.Variant(rawValue: fixture) ?? .live, now: now)
+        write(to: path) {
+            var preferences = isReal ? Settings.main.prefs : AppPreferences()
             if includeDisabled {
                 preferences.providers.enabled = Set(ProviderID.allCases)
                 preferences.providers.menuBarVisible = Set(ProviderID.allCases)
             }
-            preferences.display.compact = compact
             if longNames {
                 preferences.providers.customNames = [
                     .claudePro: "Claude 1 — Personal Research",
-                    .claudeProSecondary: "Claude 2 — Team Account",
                     .claudeWork: "Claude Work — organization seat",
-                    .openAI: "OpenAI — ChatGPT Plus",
                     .antigravityGemini: "Google AI Pro — Antigravity",
                 ]
             }
-            if collapsedAll {
-                preferences.display.collapsed = Set(ProviderID.allCases)
-            }
-
-            do {
-                let data = try PreviewRenderer.render(
-                    snapshots: snapshots,
-                    now: now,
-                    appearance: previewAppearance,
-                    preferences: preferences
-                )
-                try data.write(to: URL(fileURLWithPath: path), options: .atomic)
-                print("wrote preview to \(path)")
-            } catch {
-                fputs("preview render failed: \(error)\n", stderr)
-                exitCode = 1
-            }
+            let reader = UsageTrends(paths: .live)
+            let trends = isReal
+                ? Dictionary(uniqueKeysWithValues: ProviderID.allCases.map { ($0, reader.windows(for: $0, now: now)) })
+                : PreviewFixture.trends(for: snapshots, now: now)
+            return try PreviewRenderer.render(
+                snapshots: snapshots,
+                trends: trends,
+                now: isReal ? Date() : now,
+                appearance: appearance == "dark" ? .dark : .light,
+                preferences: preferences,
+                expanded: expanded,
+                showsAllDetails: showsAllDetails,
+                maximumHeight: maximumHeight.map { CGFloat($0) } ?? 2000
+            )
         }
-
-        exit(exitCode)
     }
 
-    // MARK: - --render-settings
+    /// One refresh of this Mac's accounts, for previews and `--demo`.
+    private static func readRealAccounts() -> [ProviderSnapshot] {
+        final class Box: @unchecked Sendable { var snapshots: [ProviderSnapshot] = [] }
+        let box = Box(), done = DispatchSemaphore(value: 0)
+        Task.detached {
+            box.snapshots = await QuotaAggregator(paths: .live, adoptsSharedReadings: true).refresh(now: Date()).snapshots
+            done.signal()
+        }
+        done.wait()
+        return box.snapshots
+    }
 
-    private static func runRenderSettings(to path: String, appearance: String, tab: Int) -> Never {
-        var exitCode: Int32 = 0
-        MainActor.assumeIsolated {
-            let now = Date()
-            let snapshots = PreviewFixture.snapshots(variant: .live, now: now)
-            var preferences = AppPreferences()
-            preferences.settingsTab = tab
-            let viewModel = QuotaViewModel.preview(
-                snapshots: snapshots,
-                now: now,
-                preferences: preferences
-            )
-            let previewAppearance: PreviewAppearance = appearance == "dark" ? .dark : .light
+    private static func write(to path: String, _ render: @MainActor () throws -> Data) -> Never {
+        // The command-line entry always runs on the main thread.
+        let code: Int32 = MainActor.assumeIsolated {
             do {
-                let data = try PreviewRenderer.renderSettings(
-                    viewModel: viewModel,
-                    appearance: previewAppearance
-                )
-                try data.write(to: URL(fileURLWithPath: path), options: .atomic)
-                print("wrote settings preview to \(path)")
+                try render().write(to: URL(fileURLWithPath: path), options: .atomic)
+                print("wrote \(path)")
+                return 0
             } catch {
-                fputs("settings preview failed: \(error)\n", stderr)
-                exitCode = 1
+                fputs("render failed: \(error)\n", stderr)
+                return 1
             }
         }
-        exit(exitCode)
+        exit(code)
+    }
+
+    // MARK: - --render-settings, --render-meter
+
+    private static func runRenderSettings(to path: String, appearance: String, tab: Int) -> Never {
+        write(to: path) {
+            let now = Date()
+            let viewModel = QuotaViewModel.preview(
+                snapshots: PreviewFixture.snapshots(variant: .low, now: now),
+                now: now,
+                preferences: AppPreferences(menuBarMode: .minimal)
+            )
+            return try PreviewRenderer.renderSettings(
+                viewModel: viewModel,
+                pane: SettingsPane(rawValue: tab) ?? .general,
+                appearance: appearance == "dark" ? .dark : .light
+            )
+        }
+    }
+
+    private static func runRenderMeter(to path: String, appearance: String) -> Never {
+        write(to: path) {
+            let now = Date()
+            let rows = [PreviewFixture.Variant.live, .low, .stale].map { variant in
+                MenuBarMeter.levels(
+                    snapshots: PreviewFixture.snapshots(variant: variant, now: now),
+                    preferences: ProviderPreferences(), thresholds: QuotaThresholds(), now: now
+                )
+            }
+            return try PreviewRenderer.renderMeter(rows, appearance: appearance == "dark" ? .dark : .light)
+        }
+    }
+
+    // MARK: - --demo
+
+    private static func runDemo(seconds: Double) -> Never {
+        MainActor.assumeIsolated {
+            var preferences = Settings.main.prefs
+            preferences.shortcut.enabled = false
+            preferences.notifications.enabled = false
+            let suiteName = "io.github.muzzybear54.aiquotabar.demo"
+            let suite = UserDefaults(suiteName: suiteName) ?? .standard
+            let viewModel = QuotaViewModel(
+                aggregator: QuotaAggregator(paths: .live, adoptsSharedReadings: true),
+                settings: Settings(defaults: suite, initialPreferences: preferences, persist: false),
+                trendReader: UsageTrends(paths: .live)
+            )
+            let app = NSApplication.shared
+            app.setActivationPolicy(.accessory)
+            let controller = StatusItemController(viewModel: viewModel)
+            controller.install()
+            Task {
+                await viewModel.refresh()
+                await controller.demonstrate(for: seconds)
+                suite.removePersistentDomain(forName: suiteName)
+                exit(0)
+            }
+            app.run()
+        }
+        exit(0)
     }
 
     // MARK: - --render-usage-summary
@@ -401,26 +453,6 @@ enum AppMain {
                 print("wrote usage summary to \(path)")
             } catch {
                 fputs("usage summary render failed: \(error)\n", stderr)
-                exitCode = 1
-            }
-        }
-        exit(exitCode)
-    }
-
-    // MARK: - --render-ag-details
-
-    private static func runRenderAntigravityDetails(to path: String, appearance: String) -> Never {
-        var exitCode: Int32 = 0
-        MainActor.assumeIsolated {
-            let previewAppearance: PreviewAppearance = appearance == "dark" ? .dark : .light
-            do {
-                let data = try PreviewRenderer.renderGoogleAIDetails(
-                    appearance: previewAppearance
-                )
-                try data.write(to: URL(fileURLWithPath: path), options: .atomic)
-                print("wrote antigravity details to \(path)")
-            } catch {
-                fputs("antigravity details render failed: \(error)\n", stderr)
                 exitCode = 1
             }
         }

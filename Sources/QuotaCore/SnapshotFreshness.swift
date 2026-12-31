@@ -87,7 +87,8 @@ public enum SnapshotFreshness {
             diagnostic: snapshot.diagnostic,
             provenance: snapshot.provenance,
             sourceSummary: snapshot.sourceSummary,
-            details: snapshot.details
+            details: snapshot.details,
+            loginExpiresAt: snapshot.loginExpiresAt
         )
     }
 

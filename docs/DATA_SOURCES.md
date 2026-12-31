@@ -135,6 +135,14 @@ profile key, source summary, per-window used % and reset, plus the one-decimal p
 Claude Code fetched usage within five minutes. Cached/stale readings are never recorded; unchanged
 values at most hourly. Meant for a separate script that compares accounts.
 
+### Trends of the other subscriptions (v2.0)
+
+`~/Library/Application Support/AIQuotaBar/trends/<provider>.jsonl` holds the same line format
+for OpenAI and both Antigravity pools: observation time, source summary, window id, used
+percentage and reset. Same rules (0600, a line per change, at least one per hour, rotated at
+4 MB). Windows that have not started are left out. The panel reads both folders, eight days
+back, for the charts and the pace.
+
 ### Claude (cached live)
 
 - **File:** `~/Library/Application Support/AIQuotaBar/claude-usage.json`.

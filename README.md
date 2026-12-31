@@ -5,7 +5,7 @@ time of the next reset. It reads local data and the providers' own command-line 
 
 | Light | Dark |
 |---|---|
-| ![Popover, light](docs/images/popover-light.png) | ![Popover, dark](docs/images/popover-dark.png) |
+| ![Panel, light](docs/images/popover-light.png) | ![Panel, dark](docs/images/popover-dark.png) |
 
 *Rendered from fixture data with `--render-preview`, not from a real account.*
 
@@ -18,16 +18,20 @@ time of the next reset. It reads local data and the providers' own command-line 
 | Google AI Pro | the Gemini pool and the Claude/GPT pool of Antigravity | telemetry that an OpenCode plugin writes |
 | Gemini API | spendable amount against a local ledger | OpenCode's budget files |
 
-Every value says what it is: live, cached, stale or taken from a ledger. A provider that fails never hides the others, and a number that
-cannot be read is shown as unavailable, not as zero.
+An old or failed reading is dimmed and says how old it is. A provider that fails never hides the others, and a number that cannot be read
+is left out, not shown as zero.
 
 ## Features
 
-- Menu bar as icons, labels, percentages or only the next reset; right-click menu, pinned popover and a global shortcut (⌃⌥⌘Q)
+- One table for all accounts: the five-hour window and the week side by side, with a mark where an even use would be now
+- A meter in the menu bar, one bar per account; or percentages, icons, the next reset
+- Pace: a warning when a window will run out before its reset, and a chart of every window in the details
+- A notice before the login of Claude Code expires
+- The panel can be pinned or dragged off, and opens with a global shortcut (⌃⌥⌘Q)
 - Notifications for thresholds, exhaustion, confirmed resets, expired sign-ins and upcoming charges
 - Several Claude accounts side by side, each with its own login, cache and circuit breaker
-- Accounts can be renamed, reordered, collapsed and switched off
-- A usage history on this Mac for comparing capacity
+- Accounts can be renamed, reordered and switched off
+- The usage history stays on this Mac
 
 ## Privacy
 
@@ -42,7 +46,7 @@ Needs macOS 14 and the Swift command-line tools; Xcode is not required.
 
 ```sh
 swift build -c release
-swift run QuotaCoreChecks    # 1022 checks on fixtures, no account needed
+swift run QuotaCoreChecks    # 1112 checks on fixtures, no account needed
 Scripts/make_app_bundle.sh   # dist/AIQuotaBar.app, ad-hoc signed
 Scripts/install.sh           # ~/Applications/AIQuotaBar.app
 ```
