@@ -57,7 +57,7 @@ enum PreviewRenderer {
         viewModel.showsAllDetails = showsAllDetails
         return try renderView(
             PanelView(viewModel: viewModel, maximumHeight: maximumHeight),
-            appearance: appearance, width: DS.width
+            appearance: appearance, width: preferences.display.design.width
         )
     }
 

@@ -7,6 +7,10 @@ time of the next reset. It reads local data and the providers' own command-line 
 |---|---|
 | ![Panel, light](docs/images/popover-light.png) | ![Panel, dark](docs/images/popover-dark.png) |
 
+The panel has four designs, here Compact, Table, Rings and Large:
+
+![The four designs](docs/images/designs-dark.png)
+
 *Rendered from fixture data with `--render-preview`, not from a real account.*
 
 ## What it shows
@@ -23,9 +27,10 @@ is left out, not shown as zero.
 
 ## Features
 
-- One table for all accounts: the five-hour window and the week side by side, with a mark where an even use would be now
+- All accounts at a glance: the five-hour window and the week side by side, with a mark where an even use would be now
+- Four designs, from one short line per limit to large filled areas with big numbers
 - A meter in the menu bar, one bar per account; or percentages, icons, the next reset
-- Pace: a warning when a window will run out before its reset, and a chart of every window in the details
+- Pace: a warning when a window will run out before its reset, and a chart of every window in the details; warnings and marks can be switched off
 - A notice before the login of Claude Code expires
 - The panel can be pinned or dragged off, and opens with a global shortcut (⌃⌥⌘Q)
 - Notifications for thresholds, exhaustion, confirmed resets, expired sign-ins and upcoming charges
@@ -46,7 +51,7 @@ Needs macOS 14 and the Swift command-line tools; Xcode is not required.
 
 ```sh
 swift build -c release
-swift run QuotaCoreChecks    # 1112 checks on fixtures, no account needed
+swift run QuotaCoreChecks    # 1130 checks on fixtures, no account needed
 Scripts/make_app_bundle.sh   # dist/AIQuotaBar.app, ad-hoc signed
 Scripts/install.sh           # ~/Applications/AIQuotaBar.app
 ```

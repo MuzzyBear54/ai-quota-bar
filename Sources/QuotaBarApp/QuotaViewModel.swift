@@ -102,6 +102,7 @@ final class QuotaViewModel: ObservableObject {
             snapshots: snapshots,
             preferences: settings.prefs.providers,
             trends: trends,
+            warnsAboutPace: settings.prefs.display.warnsAboutPace,
             now: now
         )
         if updated != accounts { accounts = updated }

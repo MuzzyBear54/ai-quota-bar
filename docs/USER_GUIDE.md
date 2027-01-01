@@ -1,6 +1,6 @@
 # AI Quota Bar — User Guide
 
-This guide explains how to read the menu-bar icon and the panel (version 2.0) and how
+This guide explains how to read the menu-bar icon and the panel (version 2.1) and how
 to troubleshoot common situations. AI Quota Bar is a view
 over local telemetry and two provider-owned local CLI usage reads; it is honest
 about when data is stale, cached, or not authoritative.
@@ -31,6 +31,7 @@ One row per account, with the **5-hour window** and the **week** in fixed column
 - **The bar** shows the same share. **The mark on the bar** shows what would be left now
   if you used the window evenly. If the bar ends before the mark, you are using it faster
   than the time passes.
+  Settings → Panel can hide the marks.
 - Neutral bars are fine. Amber and red are the limits from Settings. A dimmed row has no
   current reading.
 - An indented row is a separate limit of the same account: **Fable** for Claude Work,
@@ -47,6 +48,22 @@ A line below an account appears only when there is something to know:
 | Last reading … | The numbers are too old to rely on. |
 | OpenCode paused until … | A pause of the OpenCode controller, not a provider limit. |
 
+The lines about the pace can be switched off in Settings → Panel; the others stay.
+
+### Designs
+
+**… → Design** or Settings → Panel changes how the panel looks. The numbers are the same.
+
+| Design | What it is |
+|---|---|
+| Compact | One short line per limit, without times. A symbol beside the name stands for the line below; point at it or click the account to read it. |
+| Table | Number, time and bar in columns. |
+| Rings | Two accounts beside each other, one ring per window. |
+| Large | Every window is a wide area, filled to what is left, with a big number. |
+
+Rings and Large are made to be seen from a distance. In them green means that enough is
+left, and amber and red are the same limits as elsewhere.
+
 ### Details
 
 Click an account. The charts run from the start of each window to its reset: the solid
@@ -61,7 +78,7 @@ Projections need some history. For OpenAI and Google AI Pro it is recorded since
 ### Buttons and keys
 
 Refresh (**⌘R**) reads all accounts again. The pin keeps the panel open; so does dragging
-it away from the menu bar. **Esc** closes it. The **…** menu has Settings (**⌘,**), Claude
+it away from the menu bar. **Esc** closes it. The **…** menu has the design, Settings (**⌘,**), Claude
 in Terminal and the OpenCode summary.
 
 ---

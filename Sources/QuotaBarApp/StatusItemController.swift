@@ -307,6 +307,15 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         viewModel.expanded = nil
         try? await Task.sleep(for: .seconds(seconds / 3))
         report("closed again")
+        // The open panel takes the size of every design.
+        panelHost?.rootView = panel(maximumHeight: 760)
+        let chosen = viewModel.settings.prefs.display.design
+        for design in PanelDesign.allCases {
+            viewModel.settings.mutatePreferences { $0.display.design = design }
+            try? await Task.sleep(for: .seconds(seconds / 3))
+            report(design.label)
+        }
+        viewModel.settings.mutatePreferences { $0.display.design = chosen }
         // The panel has to take the keyboard without the app being active.
         if let window = popover.contentViewController?.view.window,
            let escape = NSEvent.keyEvent(

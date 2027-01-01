@@ -8,9 +8,10 @@ import QuotaCore
 /// CLI flags are handled *before* any UI is created:
 /// - `--probe` prints the refresh result as ISO-8601 JSON and exits.
 /// - `--render-preview <path> [--appearance light|dark] [--fixture live|low|stale|...|real]
-///   [--expand <provider id> [--all-details]] [--include-disabled] [--long-names] [--max-height <pt>]`
+///   [--design compact|table|rings|large] [--no-pace] [--no-marks] [--expand <provider id> [--all-details]]
+///   [--include-disabled] [--long-names] [--max-height <pt>]`
 ///   renders the panel to a PNG at 2x and exits. `real` reads this Mac's accounts.
-/// - `--render-settings <path> [--settings-tab 0...4]`, `--render-meter <path>` and
+/// - `--render-settings <path> [--settings-tab 0...5]`, `--render-meter <path>` and
 ///   `--render-usage-summary <path>` do the same for the other views.
 /// - `--demo [seconds]` shows the real menu-bar item and panel beside a running
 ///   copy, stores nothing, reports the panel's geometry and exits.
@@ -40,6 +41,7 @@ enum AppMain {
                 fixture: fixture,
                 includeDisabled: args.contains("--include-disabled"),
                 longNames: args.contains("--long-names"),
+                display: display(from: args),
                 expanded: value(after: "--expand", in: args).flatMap(ProviderID.init(rawValue:)),
                 showsAllDetails: args.contains("--all-details"),
                 maximumHeight: value(after: "--max-height", in: args).flatMap(Double.init)
@@ -71,6 +73,15 @@ enum AppMain {
     private static func value(after flag: String, in args: [String]) -> String? {
         guard let i = args.firstIndex(of: flag), i + 1 < args.count else { return nil }
         return args[i + 1]
+    }
+
+    /// Changes to the stored look of the panel, for previews and the demo.
+    private static func display(from args: [String]) -> (inout DisplayPreferences) -> Void {
+        { display in
+            if let design = value(after: "--design", in: args).flatMap(PanelDesign.init(rawValue:)) { display.design = design }
+            if args.contains("--no-pace") { display.warnsAboutPace = false }
+            if args.contains("--no-marks") { display.marksEvenUse = false }
+        }
     }
 
     // MARK: - --open-launch
@@ -302,6 +313,7 @@ enum AppMain {
         fixture: String,
         includeDisabled: Bool,
         longNames: Bool,
+        display: @escaping (inout DisplayPreferences) -> Void,
         expanded: ProviderID?,
         showsAllDetails: Bool,
         maximumHeight: Double?
@@ -324,6 +336,7 @@ enum AppMain {
                     .antigravityGemini: "Google AI Pro — Antigravity",
                 ]
             }
+            display(&preferences.display)
             let reader = UsageTrends(paths: .live)
             let trends = isReal
                 ? Dictionary(uniqueKeysWithValues: ProviderID.allCases.map { ($0, reader.windows(for: $0, now: now)) })

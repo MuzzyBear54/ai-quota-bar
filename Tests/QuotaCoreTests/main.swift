@@ -115,7 +115,7 @@ let checks: [(String, () async throws -> Void)] = [
 
     // DeepSeek
     ("deepseek/unavailable", checkDeepSeekUnavailable),
-    ] + v12ClaudeChecks() + v12DataChecks() + claudeAccountChecks() + v14LogicChecks() + v15WorkChecks() + v20Checks()
+    ] + v12ClaudeChecks() + v12DataChecks() + claudeAccountChecks() + v14LogicChecks() + v15WorkChecks() + v20Checks() + v21Checks()
 
 for (name, check) in checks {
     let failuresBefore = failureCount

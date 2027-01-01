@@ -131,10 +131,11 @@ struct ProviderMarkShape: View {
 
 struct ProviderMarkView: View {
     let provider: ProviderID
+    var size: CGFloat = 16
 
     var body: some View {
         ProviderMarkShape(provider: provider, style: DS.tint(provider))
-            .frame(width: 16, height: 16)
+            .frame(width: size, height: size)
             .accessibilityHidden(true)
     }
 }

@@ -239,25 +239,53 @@ public struct ProviderPreferences: Codable, Equatable, Sendable {
 
 // MARK: - Display preferences
 
+/// How the panel draws the accounts, from the smallest to the largest.
+public enum PanelDesign: String, Codable, CaseIterable, Sendable {
+    case compact, table, rings, large
+
+    public var label: String {
+        switch self {
+        case .compact: return "Compact"
+        case .table: return "Table"
+        case .rings: return "Rings"
+        case .large: return "Large"
+        }
+    }
+}
+
 public struct DisplayPreferences: Codable, Equatable, Sendable {
-    /// Compact cards reduce padding and move secondary lines into tooltips.
+    public var design: PanelDesign
+    /// Lines such as "At this pace the week runs out Sat at 17:00".
+    public var warnsAboutPace: Bool
+    /// The mark on a bar where an even use of the window would be now.
+    public var marksEvenUse: Bool
+    /// Of version 1.4, kept so that an older version still finds them.
     public var compact: Bool
-    /// Providers whose cards are collapsed to a one-line summary.
     public var collapsed: Set<ProviderID>
 
-    public init(compact: Bool = false, collapsed: Set<ProviderID> = []) {
+    public init(
+        design: PanelDesign = .table,
+        warnsAboutPace: Bool = true,
+        marksEvenUse: Bool = true,
+        compact: Bool = false,
+        collapsed: Set<ProviderID> = []
+    ) {
+        self.design = design
+        self.warnsAboutPace = warnsAboutPace
+        self.marksEvenUse = marksEvenUse
         self.compact = compact
         self.collapsed = collapsed
     }
 
-    public func isCollapsed(_ id: ProviderID) -> Bool { collapsed.contains(id) }
-
-    public mutating func setCollapsed(_ collapsed: Bool, for id: ProviderID) {
-        if collapsed {
-            self.collapsed.insert(id)
-        } else {
-            self.collapsed.remove(id)
-        }
+    /// Missing and unknown values fall back to the defaults: a design of a
+    /// later version must not cost the owner all other preferences.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        design = (try? c.decodeIfPresent(String.self, forKey: .design)).flatMap { $0 }.flatMap(PanelDesign.init) ?? .table
+        warnsAboutPace = try c.decodeIfPresent(Bool.self, forKey: .warnsAboutPace) ?? true
+        marksEvenUse = try c.decodeIfPresent(Bool.self, forKey: .marksEvenUse) ?? true
+        compact = try c.decodeIfPresent(Bool.self, forKey: .compact) ?? false
+        collapsed = try c.decodeIfPresent(Set<ProviderID>.self, forKey: .collapsed) ?? []
     }
 }
 

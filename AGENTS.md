@@ -66,7 +66,7 @@ telemetry.
 - `Sources/QuotaCore` — models, readers, codex client, aggregation (platform-independent);
   `PanelModel` (what the panel shows) and `UsagePace` (projections) are pure and tested.
 - `Sources/QuotaBarApp` — AppKit status item + SwiftUI popover (`PanelView` → `AccountView` →
-  `WindowChart`), `MenuBarIcon`, Settings panes.
+  `AccountSummaries` (the four designs), `WindowChart`), `MenuBarIcon`, Settings panes.
 - `Tests/QuotaCoreTests` — fixture-driven executable check harness (`swift run QuotaCoreChecks`).
 - `Scripts/` — bundle, install, uninstall.
 - `docs/` — design, data sources, user guide, uninstall.
@@ -82,7 +82,8 @@ Scripts/install.sh
 ## Verification
 - `AIQuotaBar --probe` prints JSON snapshots without UI (acceptance check).
 - `AIQuotaBar --render-preview <png> [--appearance dark] [--fixture live|low|stale|unavailable|real]
-  [--expand <provider id>]` renders the panel; `--render-settings <png> --settings-tab 0…4` and
+  [--design compact|table|rings|large] [--no-pace] [--no-marks] [--expand <provider id>]` renders the
+  panel; `--render-settings <png> --settings-tab 0…5` (5 is the Panel pane) and
   `--render-meter <png>` the other views. `real` reads this Mac's accounts.
 - `AIQuotaBar --demo [seconds]` shows the real menu-bar item and panel beside a running copy and reports
   sizes, focus and Escape. Glass is visible only there, not in the PNGs.

@@ -7,28 +7,33 @@ import SwiftUI
 struct AccountView: View {
     let account: PanelAccount
     @ObservedObject var viewModel: QuotaViewModel
+    @Environment(\.panelStyle) private var style
     @State private var hovering = false
 
     private var isExpanded: Bool { viewModel.expanded == account.id }
-    private var thresholds: QuotaThresholds { viewModel.settings.prefs.thresholds }
+    /// Two accounts share a line in Rings, so the list shows the details below.
+    private var isTile: Bool { style.design == .rings }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button(action: toggle) {
                 VStack(alignment: .leading, spacing: 7) {
-                    summary
-                    ForEach(account.notices.prefix(3)) { NoticeLine(notice: $0) }
+                    AccountSummary(account: account, now: viewModel.now)
+                    // Compact has a symbol beside the name instead.
+                    if style.design != .compact || isExpanded {
+                        ForEach(account.notices.prefix(3)) { NoticeLine(notice: $0) }
+                    }
                 }
-                .padding(.horizontal, DS.rowInset)
-                .padding(.vertical, 8)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, isTile ? 10 : DS.rowInset)
+                .padding(.vertical, verticalInset)
+                .frame(maxWidth: .infinity, maxHeight: isTile ? .infinity : nil, alignment: .topLeading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(spoken)
             .accessibilityHint(isExpanded ? "Hides the details" : "Shows the details")
 
-            if isExpanded {
+            if isExpanded, !isTile {
                 AccountDetails(account: account, viewModel: viewModel)
                     .padding(.horizontal, DS.rowInset)
                     .padding(.top, 4)
@@ -37,10 +42,18 @@ struct AccountView: View {
             }
         }
         .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(isExpanded || hovering ? DS.hover : .clear)
+            RoundedRectangle(cornerRadius: isTile ? 12 : 10, style: .continuous)
+                .fill(isExpanded || hovering ? DS.hover : isTile ? DS.tile : .clear)
         )
         .onHover { hovering = $0 }
+    }
+
+    private var verticalInset: CGFloat {
+        switch style.design {
+        case .compact: return 5
+        case .table, .large: return 8
+        case .rings: return 10
+        }
     }
 
     private func toggle() {
@@ -49,162 +62,43 @@ struct AccountView: View {
         }
     }
 
-    @ViewBuilder private var summary: some View {
-        if account.lanes.isEmpty {
-            HStack(spacing: 8) {
-                mark
-                Text(account.title).font(DS.title).lineLimit(1)
-                Spacer(minLength: 8)
-                if let money = account.money { MoneySummary(money: money) }
-            }
-            .frame(minHeight: 26)
-        } else {
-            VStack(alignment: .leading, spacing: 9) {
-                ForEach(Array(account.lanes.enumerated()), id: \.element.id) { index, lane in
-                    HStack(alignment: .center, spacing: DS.columnGap) {
-                        HStack(alignment: .top, spacing: 8) {
-                            if index == 0 { mark } else { Color.clear.frame(width: 16, height: 1) }
-                            VStack(alignment: .leading, spacing: 1) {
-                                if index == 0 {
-                                    Text(account.title).font(DS.title).lineLimit(1).truncationMode(.tail)
-                                }
-                                if let label = lane.label {
-                                    Text(label).font(DS.small).foregroundStyle(.secondary).lineLimit(1)
-                                }
-                            }
-                            Spacer(minLength: 0)
-                        }
-                        cell(lane.five, of: lane)
-                        cell(lane.week, of: lane)
-                    }
-                }
-            }
-        }
-    }
-
-    private var mark: some View {
-        ProviderMarkView(provider: account.id)
-            .opacity(account.isCurrent ? 1 : 0.45)
-    }
-
-    private func cell(_ window: QuotaWindow?, of lane: PanelLane) -> some View {
-        let isCurrent = account.snapshots.first { $0.id == lane.provider }?.health == .ok
-        return WindowCell(window: window, isCurrent: isCurrent, thresholds: thresholds, now: viewModel.now)
-            .frame(width: DS.cell)
-    }
-
     private var spoken: String {
         let numbers = MenuBarMeter.summary([account])
         return ([numbers.isEmpty ? account.title : numbers] + account.notices.map(\.text)).joined(separator: ". ")
     }
 }
 
-/// The share that is left of one window, when it begins again, and its bar.
-struct WindowCell: View {
-    let window: QuotaWindow?
-    let isCurrent: Bool
-    let thresholds: QuotaThresholds
-    let now: Date
+struct NoticeLine: View {
+    let notice: PanelNotice
+    @Environment(\.panelStyle) private var style
 
-    private var state: WindowState { WindowState(window, isCurrent: isCurrent, thresholds: thresholds) }
+    private var isLarge: Bool { style.design == .large }
 
     var body: some View {
-        if let window {
-            VStack(spacing: 2) {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(state == .ready ? "Ready" : QuotaFormat.percentRemaining(state == .unknown ? nil : window.remainingFraction))
-                        .font(DS.number)
-                        .foregroundStyle(state.text)
-                        .contentTransition(.numericText())
-                    Spacer(minLength: 2)
-                    if let countdown {
-                        Text(countdown).font(DS.small).foregroundStyle(.secondary)
-                    }
-                }
-                .lineLimit(1)
-                QuotaBar(
-                    left: state == .unknown ? nil : window.remainingFraction,
-                    state: state,
-                    even: state == .old ? nil : UsagePace.evenRemaining(window, now: now)
-                )
-            }
-            .help(tooltip(window))
-        } else {
-            Color.clear.frame(height: 1)
+        HStack(alignment: .firstTextBaseline, spacing: style.design == .rings ? 5 : 8) {
+            Image(systemName: notice.symbol)
+                .font(.system(size: isLarge ? 11.5 : 10, weight: .semibold))
+                .frame(width: isLarge ? 20 : style.design == .rings ? 14 : 16)
+            Text(notice.text)
+                .font(isLarge ? .system(size: 12).monospacedDigit() : DS.small)
+                .fixedSize(horizontal: false, vertical: true)
         }
-    }
-
-    private var countdown: String? {
-        guard state != .ready, let reset = window?.resetsAt, reset > now else { return nil }
-        return QuotaFormat.resetCountdown(to: reset, now: now)
-    }
-
-    private func tooltip(_ window: QuotaWindow) -> String {
-        var lines: [String] = []
-        if state == .ready {
-            lines.append("Not started. The window begins with the next message.")
-        } else if let reset = window.resetsAt, reset > now {
-            lines.append("Resets \(QuotaFormat.moment(reset, now: now))")
-        }
-        if state != .old, let even = UsagePace.evenRemaining(window, now: now) {
-            lines.append("The mark shows even use: \(QuotaFormat.percentRemaining(even)) left by now")
-        }
-        if let observed = window.observedAt { lines.append("Read \(QuotaFormat.age(since: observed, now: now))") }
-        return lines.joined(separator: "\n")
+        .foregroundStyle(notice.color)
+        .accessibilityElement(children: .combine)
     }
 }
 
-struct NoticeLine: View {
-    let notice: PanelNotice
+extension PanelNotice {
+    var color: AnyShapeStyle { isWarning ? AnyShapeStyle(DS.low) : AnyShapeStyle(.secondary) }
 
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: symbol)
-                .font(.system(size: 10, weight: .semibold))
-                .frame(width: 16)
-            Text(notice.text)
-                .font(DS.small)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .foregroundStyle(notice.isWarning ? AnyShapeStyle(DS.low) : AnyShapeStyle(.secondary))
-        .accessibilityElement(children: .combine)
-    }
-
-    private var symbol: String {
-        switch notice.kind {
+    var symbol: String {
+        switch kind {
         case .signIn, .loginExpires: return "key.fill"
         case .runsOut: return "chart.line.downtrend.xyaxis"
         case .unavailable: return "minus.circle"
         case .oldReading: return "clock"
         case .paused: return "pause.fill"
         }
-    }
-}
-
-/// The Gemini API ledger has an amount instead of windows.
-private struct MoneySummary: View {
-    let money: MoneyFigure
-
-    var body: some View {
-        VStack(spacing: 2) {
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(QuotaFormat.money(money.spendable ?? money.remaining, code: money.currencyCode)).font(DS.number)
-                Spacer(minLength: 2)
-                if let limit = money.spendableLimit ?? money.limit {
-                    Text("of \(QuotaFormat.money(limit, code: money.currencyCode)) to spend")
-                        .font(DS.small).foregroundStyle(.secondary)
-                }
-            }
-            QuotaBar(left: share, state: .normal)
-        }
-        .frame(width: 2 * DS.cell + DS.columnGap)
-        .help("OpenCode's own ledger, not Google's bill")
-    }
-
-    private var share: Double? {
-        guard let limit = money.spendableLimit ?? money.limit, limit > 0,
-              let left = money.spendable ?? money.remaining else { return nil }
-        return min(1, max(0, NSDecimalNumber(decimal: left / limit).doubleValue))
     }
 }
 

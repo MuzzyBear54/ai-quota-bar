@@ -19,6 +19,7 @@ struct SettingsPaneView: View {
             switch pane {
             case .general: general
             case .accounts: accounts
+            case .panel: panel
             case .menuBar: menuBar
             case .alerts: alerts
             case .billing: billing
@@ -148,6 +149,33 @@ struct SettingsPaneView: View {
             }
         }
         .padding(20)
+    }
+
+    // MARK: - Panel
+
+    private var panel: some View {
+        Form {
+            Section("Design") {
+                HStack(spacing: 12) {
+                    ForEach(PanelDesign.allCases, id: \.self) { design in
+                        DesignChoice(design: design, isChosen: settings.prefs.display.design == design) {
+                            settings.mutatePreferences { $0.display.design = design }
+                        }
+                    }
+                }
+                .padding(.vertical, 6)
+            }
+            Section {
+                Toggle("Show “at this pace” warnings", isOn: binding(\.display.warnsAboutPace))
+            } footer: {
+                Text("They say when a window will run out before its reset, judged by your recent use.")
+            }
+            Section {
+                Toggle("Mark even use on the bars", isOn: binding(\.display.marksEvenUse))
+            } footer: {
+                Text("The small line on a bar is what would be left now if you spread the quota evenly until the reset. A bar that ends before the line is being used up too fast.")
+            }
+        }
     }
 
     // MARK: - Menu bar
@@ -341,6 +369,132 @@ private struct AccountSettingsRow: View {
                 }
             }
         )
+    }
+}
+
+// MARK: - Design choice
+
+/// A small drawing of one design, like the appearance choice of macOS.
+private struct DesignChoice: View {
+    let design: PanelDesign
+    let isChosen: Bool
+    let choose: () -> Void
+
+    var body: some View {
+        Button(action: choose) {
+            VStack(spacing: 7) {
+                sketch
+                    .padding(10)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .frame(height: 84)
+                    .background(DS.tile)
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .strokeBorder(isChosen ? Color.accentColor : .primary.opacity(0.12), lineWidth: isChosen ? 2.5 : 1)
+                    }
+                Text(design.label).fontWeight(isChosen ? .semibold : .regular)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(design.label)
+        .accessibilityAddTraits(isChosen ? .isSelected : [])
+    }
+
+    /// Invented levels, one pair per account.
+    private static let levels: [(five: Double, week: Double, low: Bool)] = [
+        (0.9, 0.6, false), (0.3, 0.8, true), (0.7, 0.9, false), (0.5, 0.7, false), (0.8, 0.4, false),
+    ]
+
+    @ViewBuilder private var sketch: some View {
+        switch design {
+        case .compact:
+            VStack(spacing: 7.5) {
+                ForEach(0..<5, id: \.self) { index in
+                    let level = Self.levels[index]
+                    HStack(spacing: 5) {
+                        name(width: 24, height: 3)
+                        Spacer(minLength: 0)
+                        bar(level.five, width: 17, height: 2.5, color: level.low ? DS.low : DS.ink)
+                        bar(level.week, width: 17, height: 2.5, color: DS.ink)
+                    }
+                }
+            }
+        case .table:
+            VStack(spacing: 11) {
+                ForEach(0..<3, id: \.self) { index in
+                    let level = Self.levels[index]
+                    HStack(spacing: 6) {
+                        name(width: 22, height: 4)
+                        Spacer(minLength: 0)
+                        cell(level.five, color: level.low ? DS.low : DS.ink)
+                        cell(level.week, color: DS.ink)
+                    }
+                }
+            }
+        case .rings:
+            VStack(spacing: 8) {
+                ForEach(0..<2, id: \.self) { row in
+                    HStack(spacing: 12) {
+                        ForEach(0..<2, id: \.self) { column in
+                            let level = Self.levels[row * 2 + column]
+                            HStack(spacing: 3) {
+                                ring(level.five, color: level.low ? DS.lowArea : DS.goodArea)
+                                ring(level.week, color: DS.goodArea)
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(maxHeight: .infinity)
+        case .large:
+            VStack(alignment: .leading, spacing: 5) {
+                ForEach(0..<2, id: \.self) { index in
+                    let level = Self.levels[index]
+                    name(width: 30, height: 4)
+                    HStack(spacing: 5) {
+                        tile(level.five, color: level.low ? DS.lowArea : DS.goodArea)
+                        tile(level.week, color: DS.goodArea)
+                    }
+                }
+            }
+        }
+    }
+
+    private func name(width: CGFloat, height: CGFloat) -> some View {
+        Capsule().fill(.primary.opacity(0.35)).frame(width: width, height: height)
+    }
+
+    private func bar(_ left: Double, width: CGFloat, height: CGFloat, color: Color) -> some View {
+        Capsule().fill(DS.track)
+            .overlay(alignment: .leading) { Capsule().fill(color).frame(width: width * left) }
+            .frame(width: width, height: height)
+    }
+
+    private func cell(_ left: Double, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Capsule().fill(.primary.opacity(0.6)).frame(width: 10, height: 4)
+            bar(left, width: 20, height: 3, color: color)
+        }
+    }
+
+    private func ring(_ left: Double, color: Color) -> some View {
+        Circle().stroke(DS.track, lineWidth: 3)
+            .overlay {
+                Circle().trim(from: 0, to: left).stroke(color, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+            }
+            .frame(width: 16, height: 16)
+    }
+
+    private func tile(_ left: Double, color: Color) -> some View {
+        GeometryReader { proxy in
+            color.opacity(0.13)
+            color.opacity(0.5).frame(width: proxy.size.width * left)
+        }
+        .frame(height: 20)
+        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
     }
 }
 

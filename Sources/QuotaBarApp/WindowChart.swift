@@ -24,7 +24,7 @@ struct WindowChart: View {
             HStack(spacing: 4) {
                 Text(title).foregroundStyle(.primary)
                 Spacer(minLength: 4)
-                Text(heading).foregroundStyle(.secondary)
+                Text(heading).foregroundStyle(.secondary).minimumScaleFactor(0.8)
             }
             .font(DS.smallStrong)
             .lineLimit(1)

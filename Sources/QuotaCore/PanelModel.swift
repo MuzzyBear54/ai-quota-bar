@@ -53,6 +53,7 @@ public enum PanelModel {
         snapshots: [ProviderSnapshot],
         preferences: ProviderPreferences,
         trends: [ProviderID: UsageTrends.Windows] = [:],
+        warnsAboutPace: Bool = true,
         now: Date,
         locale: Locale = .current,
         timeZone: TimeZone = .current
@@ -79,7 +80,8 @@ public enum PanelModel {
                 id: isGoogle ? .antigravityGemini : id,
                 title: isGoogle ? groupTitle(preferences) : preferences.displayName(for: id),
                 lanes: members.flatMap { lanes(of: $0, preferences: preferences) },
-                notices: notices(for: members, trends: trends, now: now, locale: locale, timeZone: timeZone),
+                notices: notices(for: members, trends: trends, warnsAboutPace: warnsAboutPace,
+                                 now: now, locale: locale, timeZone: timeZone),
                 snapshots: members,
                 money: first.money
             ))
@@ -134,6 +136,7 @@ public enum PanelModel {
     static func notices(
         for snapshots: [ProviderSnapshot],
         trends: [ProviderID: UsageTrends.Windows],
+        warnsAboutPace: Bool,
         now: Date,
         locale: Locale,
         timeZone: TimeZone
@@ -159,7 +162,7 @@ public enum PanelModel {
                     add(.oldReading, "Last reading \(age ?? "of unknown age")")
                 }
             case .ok:
-                let ends = runningOut(snapshot, trends: trends[snapshot.id] ?? [:], now: now)
+                let ends = warnsAboutPace ? runningOut(snapshot, trends: trends[snapshot.id] ?? [:], now: now) : []
                 func time(_ date: Date, brief: Bool) -> String {
                     QuotaFormat.moment(date, now: now, brief: brief, locale: locale, timeZone: timeZone)
                 }

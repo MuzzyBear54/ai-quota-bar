@@ -1,13 +1,17 @@
 import AppKit
 import SwiftUI
 
+/// The raw value is stored, so a new pane takes a new number whatever its place.
 enum SettingsPane: Int, CaseIterable {
-    case general, accounts, menuBar, alerts, billing
+    case general = 0, accounts = 1, panel = 5, menuBar = 2, alerts = 3, billing = 4
+
+    var index: Int { Self.allCases.firstIndex(of: self) ?? 0 }
 
     var title: String {
         switch self {
         case .general: return "General"
         case .accounts: return "Accounts"
+        case .panel: return "Panel"
         case .menuBar: return "Menu Bar"
         case .alerts: return "Alerts"
         case .billing: return "Billing"
@@ -18,6 +22,7 @@ enum SettingsPane: Int, CaseIterable {
         switch self {
         case .general: return "gearshape"
         case .accounts: return "person.2"
+        case .panel: return "macwindow"
         case .menuBar: return "menubar.rectangle"
         case .alerts: return "bell.badge"
         case .billing: return "creditcard"
@@ -28,6 +33,7 @@ enum SettingsPane: Int, CaseIterable {
         switch self {
         case .general: return 510
         case .accounts: return 410
+        case .panel: return 385
         case .menuBar: return 570
         case .alerts: return 620
         case .billing: return 540
@@ -50,6 +56,8 @@ final class SettingsWindowController: NSObject {
 
     func show(viewModel: QuotaViewModel, pane: SettingsPane? = nil) {
         viewModel.syncLaunchAtLogin()
+        // Read first: the new window selects its first pane, which is stored.
+        let target = pane ?? SettingsPane(rawValue: viewModel.settings.prefs.settingsTab) ?? .general
         if window == nil {
             let tabs = SettingsTabController(viewModel: viewModel)
             let created = NSWindow(contentViewController: tabs)
@@ -65,8 +73,7 @@ final class SettingsWindowController: NSObject {
             window = created
             self.tabs = tabs
         }
-        tabs?.selectedTabViewItemIndex = (pane
-            ?? SettingsPane(rawValue: viewModel.settings.prefs.settingsTab) ?? .general).rawValue
+        tabs?.selectedTabViewItemIndex = target.index
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
     }
@@ -94,17 +101,21 @@ private final class SettingsTabController: NSTabViewController {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not used") }
 
+    private var selectedPane: SettingsPane? {
+        SettingsPane.allCases.indices.contains(selectedTabViewItemIndex)
+            ? SettingsPane.allCases[selectedTabViewItemIndex] : nil
+    }
+
     override func tabView(_ tabView: NSTabView, didSelect item: NSTabViewItem?) {
         super.tabView(tabView, didSelect: item)
         view.window?.title = item?.label ?? ""
-        let index = selectedTabViewItemIndex
-        if index >= 0, viewModel.settings.prefs.settingsTab != index {
-            viewModel.settings.mutatePreferences { $0.settingsTab = index }
+        if let pane = selectedPane, viewModel.settings.prefs.settingsTab != pane.rawValue {
+            viewModel.settings.mutatePreferences { $0.settingsTab = pane.rawValue }
         }
     }
 
     override func viewWillAppear() {
         super.viewWillAppear()
-        view.window?.title = SettingsPane(rawValue: selectedTabViewItemIndex)?.title ?? ""
+        view.window?.title = selectedPane?.title ?? ""
     }
 }

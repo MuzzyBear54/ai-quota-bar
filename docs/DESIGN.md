@@ -231,9 +231,16 @@ window after the reading; `UsagePace.isUnstarted` recognises both, for display o
 - **`PanelModel`** (QuotaCore) turns snapshots, preferences, recorded readings and the clock
   into `PanelAccount`, `PanelLane` and `PanelNotice`. It is pure and tested; the views only
   draw it.
-- **Colour means attention.** Bars are neutral ink. Amber and red follow the thresholds, and
-  always come with the number or a line of text.
+- **Colour means attention.** In Table and Compact bars are neutral ink; Rings and Large use
+  green for enough, because they are made for a glance from a distance. Amber and red follow
+  the thresholds, and always come with the number or a line of text.
+- **Four designs (v2.1).** `PanelDesign` is stored in `DisplayPreferences`; an unknown value falls
+  back to the table. `AccountRows` and `WindowReading` prepare the words and states once, and the
+  four views in `AccountSummaries` only draw them, so that no design can say something else.
+  `AccountView`, the notices and the details are shared. Choices reach the views as `PanelStyle`
+  in the environment; `PanelView` observes `Settings` itself, so a change shows in the open panel.
 - **Even-use mark.** `UsagePace.evenRemaining` is the share of the window's time that is left.
+  Mark and pace lines each have a switch (v2.1).
 - **Pace.** `UsagePace.pace` takes the rate over the last 75 minutes (5-hour window) or 30
   hours (week), the same as Baton, only within the current run of the window: readings of
   another window or from before a refill never count. Under nine minutes or two hours there is
